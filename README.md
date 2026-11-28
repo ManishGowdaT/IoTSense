@@ -28,8 +28,7 @@ The separate FastAPI service includes PostgreSQL migrations, session authenticat
 - `frontend/` — React/Vite demo application.
 - `firmware/esp32/` — ESP32 serial sketch used by the demo.
 - `backend/` — FastAPI service, SQLAlchemy models, migrations, and API specification.
-- `docs/architecture/` — domain and API contract reference.
-- `backend/openapi.yaml` — API schema.
+- `backend/openapi.yaml` — API contract.
 
 ## Development checks
 
