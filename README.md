@@ -1,43 +1,47 @@
 # IoTSense
 
-Smart washroom hygiene monitoring and facility operations platform.
+IoTSense is a washroom monitoring and facility-operations prototype with a React demo, ESP32 serial input, and a separate FastAPI/PostgreSQL backend foundation.
 
-IoTSense is being created from scratch. The planned system connects ESP32 devices to a Python API and PostgreSQL database, then presents operational status and workflows in a React web app.
+## Current demo
 
-## Demo MVP
+The frontend demo runs without the backend or a database. It shows sample operational workflows and can read MQ-3 and MQ-135 readings from an ESP32 over USB serial in Chrome or Edge. BME680 values in the demo are simulated and labeled as such. Serial readings remain in the browser session; this demo does not persist them to the API.
 
-The **frontend MVP** includes sample dashboard, washroom, alert, cleaning, device and analytics flows. It can also read MQ-3 and MQ-135 sensor outputs directly from an ESP32 USB serial connection; temperature, humidity and pressure are labeled simulated BME680 values. It needs Node.js and npm; **PostgreSQL, Docker and the Python backend are not needed**.
+MQ readings are raw/relative sensor values, not calibrated concentrations or ppm. The prototype score is an estimate, not a hygiene certification or proof of cleaning.
 
-Without an ESP32 connection, dashboard values use sample data. With hardware attached, the live sensor values are displayed in the dashboard but are not stored in the backend.
+### Run the frontend
+
+Requirements: Node.js 20.19+ or 22.12+, and npm.
 
 ```powershell
-npm --prefix .\frontend install
+npm --prefix .\frontend ci
 npm --prefix .\frontend run demo
 ```
 
-Open the localhost URL printed by Vite and select **Connect ESP32** in the top banner. The browser must be Chrome or Edge and the device sketch must be uploaded first. If port 4173 is busy, Vite will select another port. See [frontend MVP instructions](frontend/README.md) for wiring and upload steps.
+Open the local URL printed by Vite. See [frontend setup and ESP32 instructions](frontend/README.md) for board setup, supported browser behavior, and demo limitations.
 
-## Development status
+## Backend foundation
 
-The separate FastAPI/PostgreSQL backend includes authentication foundations, device provisioning and telemetry ingestion. This MVP uses direct USB serial for the browser walkthrough; API persistence and production device transport are separate follow-on integration work.
+The separate FastAPI service includes PostgreSQL migrations, session authentication, device provisioning, telemetry ingestion, health/readiness endpoints, and an OpenAPI specification. It is not required for the frontend walkthrough. See [backend setup](backend/README.md) before running it; use a disposable local development database and the documented environment configuration.
 
-## Planned components
+## Repository structure
 
-- `frontend/` — React, Vite, TypeScript web application
-- `backend/` — FastAPI service, domain logic and database migrations
-- `firmware/esp32/` — ESP32 serial sketch for live MQ sensor demo
-- `docs/` — product, architecture, hardware and operations documentation
-- `infra/` — local/deployment configuration
-- `tests/` — cross-component and end-to-end test material
-- `tools/` — development utilities
+- `frontend/` — React/Vite demo application.
+- `firmware/esp32/` — ESP32 serial sketch used by the demo.
+- `backend/` — FastAPI service, SQLAlchemy models, migrations, and API specification.
+- `docs/architecture/` — domain and API contract reference.
+- `backend/openapi.yaml` — API schema.
 
-See [Phase 0 baseline](docs/phase-0/phase-0-baseline.md) for decisions, confirmed facts and open questions.
-See the [Phase 1 UX blueprint](docs/product/phase-1-ux-blueprint.md), [Phase 2 design system](docs/product/phase-2-design-system.md), and [Phase 3 prototype notes](docs/product/phase-3-prototype.md).
-See [Phase 4 frontend foundation](docs/product/phase-4-frontend-foundation.md) for route, role-policy and API-boundary details.
-See [Phase 5 domain and API contract](docs/architecture/phase-5-domain-and-api-contract.md) and [OpenAPI](backend/openapi.yaml).
-See [Phase 6 backend foundation](docs/product/phase-6-backend-foundation.md) and [backend setup](backend/README.md).
-See [Phase 7 authentication and access control](docs/product/phase-7-auth-and-authorization.md).
+## Development checks
 
-## Data integrity rule
+Frontend:
 
-Live hardware readings and generated simulation data must always be distinguishable. MQ sensor outputs are relative indices unless calibrated; the application must not present unsupported ppm, pathogen-detection or cleaning-certification claims.
+```powershell
+npm --prefix .\frontend ci
+npm --prefix .\frontend run build
+```
+
+Backend setup and checks are documented in [backend/README.md](backend/README.md). The backend defines its development dependencies in `backend/pyproject.toml`.
+
+## Data integrity
+
+Live hardware, simulated sensor values, and sample fixtures must remain distinguishable in the UI and exports. MQ sensors are not calibrated gas analyzers; do not label their output as ppm. Do not describe the prototype score as a certified hygiene measurement or claim that sensor readings prove a surface is clean.
