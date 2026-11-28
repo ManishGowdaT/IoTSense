@@ -1,9 +1,6 @@
 # Backend development setup
 
-Phases 6–8 create the FastAPI process, PostgreSQL connection, SQLAlchemy domain models,
-Alembic migrations, health/readiness endpoints, cookie sessions, CSRF protection,
-initial role-scoped user administration, device provisioning and telemetry ingestion.
-Most operational APIs remain for later phases.
+The FastAPI service provides PostgreSQL-backed authentication, organization-scoped user administration, device provisioning, telemetry ingestion, and health/readiness endpoints. See `openapi.yaml` for the API contract. This is a backend foundation; the frontend demo does not depend on it.
 
 ## Requirements
 
