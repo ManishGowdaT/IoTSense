@@ -2,13 +2,13 @@
 
 Smart washroom hygiene monitoring and facility operations platform.
 
-IoTSense is being created from scratch. The planned system connects ESP32 devices to a Python API and PostgreSQL database, then presents operational status and workflows in a React web app.
+IoTSense is an existing React/Vite/TypeScript application with ESP32 USB acquisition, a FastAPI/PostgreSQL backend, and a local gateway for persisted telemetry.
 
 ## Demo MVP
 
 The **frontend MVP** includes sample dashboard, washroom, alert, cleaning, device and analytics flows. It can also read MQ-3 and MQ-135 sensor outputs directly from an ESP32 USB serial connection; temperature, humidity and pressure are labeled simulated BME680 values. It needs Node.js and npm; **PostgreSQL, Docker and the Python backend are not needed**.
 
-Without an ESP32 connection, dashboard values use sample data. With hardware attached, the live sensor values are displayed in the dashboard but are not stored in the backend.
+Without an ESP32 connection, the MVP can show labeled sample data. Direct browser USB readings are session-only; the separate local gateway path forwards device readings to the backend for persistence.
 
 ```powershell
 npm --prefix .\frontend install
@@ -19,7 +19,7 @@ Open the localhost URL printed by Vite and select **Connect ESP32** in the top b
 
 ## Development status
 
-The separate FastAPI/PostgreSQL backend includes authentication foundations, device provisioning and telemetry ingestion. This MVP uses direct USB serial for the browser walkthrough; API persistence and production device transport are separate follow-on integration work.
+The backend includes authentication, device provisioning, telemetry ingestion, persisted washroom/history/analytics views, and cleaning-task/incident APIs. Direct USB is a bench/demo path; the gateway is used for persisted local ingestion. Production deployment and direct ESP32 Wi-Fi/HTTPS remain separate work.
 
 ## Planned components
 
@@ -31,7 +31,7 @@ The separate FastAPI/PostgreSQL backend includes authentication foundations, dev
 - `tests/` — cross-component and end-to-end test material
 - `tools/` — development utilities
 
-See [Phase 0 baseline](docs/phase-0/phase-0-baseline.md) for decisions, confirmed facts and open questions.
+The active engineering roadmap is [IoTSense complete phase-wise plan](docs/audits/IoTSense_Complete_Phase_Wise_Implementation_Plan.md), with phases 0–12. See the [Phase 0 acceptance record](docs/phase-0/Phase-0-Acceptance-Record.md), [baseline inventory](docs/phase-0/baseline-inventory.json), [phase status crosswalk](docs/phase-0/phase-status-crosswalk.md), and [requirements traceability](docs/phase-0/source-to-requirement-traceability.md). The [initial Phase 0 scaffold note](docs/phase-0/phase-0-baseline.md) and [2 November Phase 0–1 review](docs/audits/Phase-0-1-Review.md) are historical and are not the active phase numbering.
 See the [Phase 1 UX blueprint](docs/product/phase-1-ux-blueprint.md), [Phase 2 design system](docs/product/phase-2-design-system.md), and [Phase 3 prototype notes](docs/product/phase-3-prototype.md).
 See [Phase 4 frontend foundation](docs/product/phase-4-frontend-foundation.md) for route, role-policy and API-boundary details.
 See [Phase 5 domain and API contract](docs/architecture/phase-5-domain-and-api-contract.md) and [OpenAPI](backend/openapi.yaml).

@@ -1,0 +1,394 @@
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, AlertTriangle, Building2, Clock3, LogOut, RefreshCw, Thermometer, Droplets, Gauge, Wind, Menu, X } from 'lucide-react';
+import { ApiError, requestJson } from '../../shared/api/http';
+import { appConfig } from '../../shared/config/env';
+
+type User = { id: string; email: string; display_name: string; role: string; organization_id: string | null; status: string };
+type Reading = { sensor_key: string; metric: string; value: number | null; unit: string; quality: string; metadata: Record<string, unknown> };
+type Room = {
+  washroom_id: string; name: string; location_label: string | null;
+  facility: { id: string; name: string };
+  devices: Array<{ id: string; name: string; status: string; last_seen_at: string | null; firmware_version: string | null; sensors: Array<{ sensor_key: string; status: string; model: string }> }>;
+  latest: null | { event_id: string; device_id: string | null; sequence: number; observed_at: string; received_at: string; source_mode: string; firmware_version: string; readings: Reading[] };
+  hygiene_score: null | { value: number | null; classification: string; algorithm_version: string; quality: string; source_mode: string; calculated_at: string; explanation: string[] };
+};
+type Snapshot = { items: Room[]; generated_at: string };
+type Dashboard = {
+  generated_at: string; source_state: string; washroom_count: number; active_alert_count: number;
+  washrooms: Array<{ id: string; name: string; facility_name: string; status: string;
+    score: { value: number | null; classification: string; quality: string; algorithm_version: string; source_mode: string; calculated_at: string; explanation: string[] } | null;
+    last_telemetry_at: string | null; active_alert_count: number; device_online: boolean; device_reporting: boolean; device_status: string }>;
+};
+type HistoricalReading = Reading & { event_id: string; sequence: number; source_mode: string; firmware_version: string; observed_at: string; received_at: string };
+type Incident = { id: string; washroom_id: string; title: string; severity: string; status: string; opened_at: string; source_mode: string; evidence_summary: string };
+type Task = { id: string; washroom_id: string; title: string; status: string; assignee_id: string | null; incident_id: string | null; created_at: string; events?: Array<{ id: string; event_type: string; occurred_at: string; note: string | null }> };
+type Staff = { id: string; display_name: string; role: string; status: string };
+type AnalyticsReport = {
+  from: string; to: string; interval: string; timezone: string; total: number; has_more: boolean; page: number;
+  summary: { incidents_opened: number; incidents_resolved: number; cleaning_tasks_completed: number; devices_with_telemetry: number; devices_in_scope: number; device_reporting_coverage_percent: number | null; average_incident_response_seconds: number | null; average_cleaning_task_seconds: number | null };
+  points: Array<{ observed_at: string; washroom_id: string; metric: string; value: number | null; unit: string; quality: string; source_mode: string; sample_count: number }>;
+};
+type InAppNotification = { id: string; incident_id: string | null; title: string; body: string; created_at: string; read_at: string | null };
+type NotificationPreferences = { channels: Array<'in_app'>; event_preferences: Record<string, boolean>; quiet_hours: { enabled: boolean; start: string; end: string; timezone: string }; delivery_note: string };
+
+function csrfToken() {
+  return document.cookie.split('; ').find((item) => item.startsWith('iotsense_csrf='))?.split('=').slice(1).join('=') ?? '';
+}
+
+function displayValue(reading: Reading) {
+  const { value } = reading;
+  if (value === null) return 'Unavailable';
+  if (reading.metric === 'pressure_pa') return `${Number((value / 100).toFixed(2))} hPa`;
+  if (reading.metric === 'gas_resistance_ohm') return `${Number((value / 1000).toFixed(3))} kΩ`;
+  const formatted = Number.isInteger(value) ? String(value) : String(Number(value.toFixed(3)));
+  const unit = reading.unit === 'Cel' ? '°C' : reading.unit === '1' ? '' : reading.unit;
+  return `${formatted}${unit === '%' ? ' %' : unit ? ` ${unit}` : ''}`;
+}
+
+function readingName(reading: Reading) {
+  const names: Record<string, string> = {
+    analog_raw: reading.sensor_key === 'mq135' ? 'MQ-135 · raw ADC' : reading.sensor_key === 'mq3' ? 'MQ-3 · raw ADC' : `${reading.sensor_key} · raw ADC`,
+    temperature_c: 'BME680 · temperature', relative_humidity_pct: 'BME680 · humidity',
+    pressure_pa: 'BME680 · pressure', gas_resistance_ohm: 'BME680 · gas resistance', relative_index: `${reading.sensor_key} · relative index`,
+  };
+  return names[reading.metric] ?? `${reading.sensor_key} · ${reading.metric.replaceAll('_', ' ')}`;
+}
+
+function sourceLabel(reading: Reading) {
+  if (reading.metadata.integration_replay === true) return 'Recorded sensor capture - integration replay';
+  if (reading.quality === 'missing') return 'No value received';
+  if (reading.quality === 'uncalibrated') return 'Physical sensor · uncalibrated raw reading';
+  if (reading.quality === 'valid') return 'Physical sensor · validated format';
+  return `Physical sensor · ${reading.quality.replaceAll('_', ' ')}`;
+}
+
+export function PersistedWorkspace() {
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [section, setSection] = useState('overview');
+  const [user, setUser] = useState<User | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [historyRows, setHistoryRows] = useState<HistoricalReading[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const requests = useRef<{ controller: AbortController | null; generation: number }>({ controller: null, generation: 0 });
+  const [facilities, setFacilities] = useState<Array<[string, string]>>([]);
+  const [selectedRoom, setSelectedRoom] = useState('');
+  const [selectedFacility, setSelectedFacility] = useState('');
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskIncidentId, setTaskIncidentId] = useState('');
+  const [taskNote, setTaskNote] = useState('');
+  const [assigneeId, setAssigneeId] = useState('');
+  const [staff, setStaff] = useState<Staff[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsReport | null>(null);
+  const [analyticsBusy, setAnalyticsBusy] = useState(false);
+  const [reportHours, setReportHours] = useState('24');
+  const [reportInterval, setReportInterval] = useState('1h');
+  const [reportSource, setReportSource] = useState('');
+  const [reportWindow, setReportWindow] = useState<{ from: string; to: string } | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyMore, setHistoryMore] = useState(false);
+  const historyWindow = useRef<{ from: string; to: string } | null>(null);
+  const reportGeneration = useRef(0);
+  useEffect(() => () => { reportGeneration.current += 1; }, [user]);
+  const [notifications, setNotifications] = useState<InAppNotification[]>([]);
+  const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences | null>(null);
+
+  const load = useCallback(async () => {
+    if (!user) return;
+    if (requests.current.controller) return;
+    const controller = new AbortController();
+    const generation = requests.current.generation;
+    requests.current.controller = controller;
+    setLoading(true);
+    try {
+      const [data, summary, alertPage, taskPage, usersPage, notificationPage, preferences] = await Promise.all([
+        requestJson<Snapshot>(`/washrooms/live${selectedFacility ? `?facility_id=${encodeURIComponent(selectedFacility)}` : ''}`, { cache: 'no-store', signal: controller.signal }),
+        requestJson<Dashboard>(`/dashboard${selectedFacility ? `?facility_id=${encodeURIComponent(selectedFacility)}` : ''}`, { cache: 'no-store', signal: controller.signal }),
+        requestJson<{ items: Incident[] }>('/alerts?page=1&page_size=100', { cache: 'no-store', signal: controller.signal }),
+        requestJson<{ items: Task[] }>('/cleaning/tasks?page=1&page_size=100', { cache: 'no-store', signal: controller.signal }),
+        ['super_admin', 'facility_admin'].includes(user.role)
+          ? requestJson<{ items: Staff[] }>('/users?page=1&page_size=200', { cache: 'no-store', signal: controller.signal })
+          : Promise.resolve({ items: [] as Staff[] }),
+        user.organization_id
+          ? requestJson<{ items: InAppNotification[] }>('/notifications?page=1&page_size=50', { cache: 'no-store', signal: controller.signal })
+          : Promise.resolve({ items: [] as InAppNotification[] }),
+        user.organization_id
+          ? requestJson<NotificationPreferences>('/notifications/preferences', { cache: 'no-store', signal: controller.signal })
+          : Promise.resolve(null),
+      ]);
+      if (controller.signal.aborted || generation !== requests.current.generation) return;
+      if (!selectedFacility) setFacilities(Array.from(new Map(data.items.map((room) => [room.facility.id, room.facility.name])).entries()));
+      setRooms(data.items);
+      setDashboard(summary);
+      setIncidents(alertPage.items);
+      setTasks(taskPage.items);
+      setStaff(usersPage.items.filter((item) => item.role === 'maintenance_staff' && item.status === 'active'));
+      setNotifications(notificationPage.items);
+      setNotificationPreferences(preferences);
+      setUpdatedAt(data.generated_at);
+      setError('');
+    } catch (problem) {
+      if (controller.signal.aborted || generation !== requests.current.generation) return;
+      if (problem instanceof ApiError && problem.status === 401) setUser(null);
+      setError(problem instanceof Error ? problem.message : 'Could not load live readings.');
+    } finally {
+      if (requests.current.controller === controller) requests.current.controller = null;
+      if (generation === requests.current.generation) setLoading(false);
+    }
+  }, [user, selectedFacility]);
+
+  useEffect(() => {
+    let active = true;
+    requestJson<User>('/auth/me').then((current) => { if (active) setUser(current); })
+      .catch((problem) => { if (active && (!(problem instanceof ApiError) || problem.status !== 401)) setError(problem instanceof Error ? problem.message : 'Could not verify session.'); })
+      .finally(() => { if (active) setSessionChecked(true); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 5000);
+    return () => {
+      window.clearInterval(timer);
+      requests.current.generation += 1;
+      requests.current.controller?.abort();
+      requests.current.controller = null;
+    };
+  }, [user, load]);
+
+  const targetRoom = useMemo(() => rooms.find((room) => room.washroom_id === selectedRoom) ?? rooms.find((room) => /north wing/i.test(`${room.name} ${room.location_label ?? ''}`) && /washroom\s*1/i.test(room.name)) ?? rooms[0] ?? null, [rooms, selectedRoom]);
+  const readings = targetRoom?.latest?.readings ?? [];
+
+  useEffect(() => {
+    setHistoryRows([]); setHistoryLoaded(false); setTaskIncidentId(''); setTaskNote('');
+  }, [targetRoom?.washroom_id]);
+
+  useEffect(() => {
+    reportGeneration.current += 1;
+    setAnalytics(null); setReportWindow(null); setHistoryRows([]);
+    setHistoryPage(1); setHistoryMore(false); historyWindow.current = null;
+    setHistoryLoaded(false); setHistoryLoading(false); setAnalyticsBusy(false);
+  }, [targetRoom?.washroom_id, reportHours, reportInterval, reportSource]);
+
+  async function loadHistory(append = false) {
+    if (!targetRoom) return;
+    const generation = reportGeneration.current;
+    setHistoryLoading(true); setError('');
+    try {
+      const to = new Date();
+      const window = append && historyWindow.current ? historyWindow.current : { from: new Date(to.getTime() - Number(reportHours) * 3600000).toISOString(), to: to.toISOString() };
+      historyWindow.current = window;
+      const nextPage = append ? historyPage + 1 : 1;
+      const query = new URLSearchParams({ ...window, page: String(nextPage), page_size: '200' });
+      const page = await requestJson<{ items: HistoricalReading[]; has_more: boolean }>(`/washrooms/${targetRoom.washroom_id}/history?${query.toString()}`, { cache: 'no-store' });
+      if (generation !== reportGeneration.current) return;
+      setHistoryRows((current) => append ? [...current, ...page.items] : page.items); setHistoryLoaded(true); setHistoryPage(nextPage); setHistoryMore(page.has_more);
+    } catch (problem) { if (generation === reportGeneration.current) setError(problem instanceof Error ? problem.message : 'Could not load history.'); }
+    finally { if (generation === reportGeneration.current) setHistoryLoading(false); }
+  }
+
+  function analyticsParams(window: { from: string; to: string }, page = 1) {
+    const query = new URLSearchParams({ ...window, interval: reportInterval, page: String(page), page_size: '500' });
+    if (targetRoom) query.set('washroom_id', targetRoom.washroom_id);
+    if (reportSource) query.set('source_mode', reportSource);
+    return query;
+  }
+
+  async function loadAnalytics(append = false) {
+    if (!targetRoom) return;
+    const generation = reportGeneration.current;
+    const to = new Date();
+    const window = append && reportWindow ? reportWindow : { from: new Date(to.getTime() - Number(reportHours) * 3600000).toISOString(), to: to.toISOString() };
+    setAnalyticsBusy(true); setError('');
+    try {
+      const page = append && analytics ? analytics.page + 1 : 1;
+      const report = await requestJson<AnalyticsReport>(`/analytics?${analyticsParams(window, page).toString()}`, { cache: 'no-store' });
+      if (generation !== reportGeneration.current) return;
+      setReportWindow(window);
+      setAnalytics((current) => append && current ? { ...report, points: [...current.points, ...report.points] } : report);
+    } catch (problem) { if (generation === reportGeneration.current) setError(problem instanceof Error ? problem.message : 'Could not load analytics.'); }
+    finally { if (generation === reportGeneration.current) setAnalyticsBusy(false); }
+  }
+
+  async function exportAnalytics() {
+    if (!targetRoom || !reportWindow) return;
+    const generation = reportGeneration.current;
+    setAnalyticsBusy(true); setError('');
+    try {
+      const query = analyticsParams(reportWindow); query.delete('page'); query.delete('page_size');
+      const response = await fetch(`${appConfig.apiBaseUrl}/analytics/export.csv?${query.toString()}`, { credentials: 'include' });
+      if (!response.ok) throw new Error(`CSV export failed (${response.status}).`);
+      const blob = await response.blob();
+      if (generation !== reportGeneration.current) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = 'iotsense-north-wing-washroom-1-analytics.csv'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (problem) { if (generation === reportGeneration.current) setError(problem instanceof Error ? problem.message : 'Could not export analytics.'); }
+    finally { if (generation === reportGeneration.current) setAnalyticsBusy(false); }
+  }
+
+  async function markNotificationRead(notification: InAppNotification) {
+    try {
+      await requestJson(`/notifications/${notification.id}/read`, { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() } });
+      setNotifications((items) => items.map((item) => item.id === notification.id ? { ...item, read_at: new Date().toISOString() } : item));
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not mark notification read.'); }
+  }
+
+  async function toggleIncidentNotifications(enabled: boolean) {
+    if (!notificationPreferences) return;
+    try {
+      const updated = await requestJson<NotificationPreferences>('/notifications/preferences', {
+        method: 'PUT', headers: { 'X-CSRF-Token': csrfToken() },
+        body: { channels: notificationPreferences.channels, quiet_hours: notificationPreferences.quiet_hours, event_preferences: { ...notificationPreferences.event_preferences, incidents: enabled } },
+      });
+      setNotificationPreferences(updated);
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not save notification preferences.'); }
+  }
+
+  async function signIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError('');
+    try {
+      const current = await requestJson<User>('/auth/login', { method: 'POST', body: { email, password } });
+      setUser(current); setPassword('');
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Sign in failed.'); }
+    finally { setBusy(false); }
+  }
+
+  async function signOut() {
+    setBusy(true);
+    try { await requestJson<void>('/auth/logout', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() } }); }
+    catch (problem) { setError(problem instanceof Error ? problem.message : 'Sign out failed.'); }
+    finally {
+      requests.current.generation += 1;
+      requests.current.controller?.abort(); requests.current.controller = null;
+      reportGeneration.current += 1;
+      setUser(null); setRooms([]); setDashboard(null); setHistoryRows([]);
+      setAnalytics(null); setIncidents([]); setTasks([]); setNotifications([]);
+      setNotificationPreferences(null); setFacilities([]); setSelectedRoom('');
+      setSelectedFacility(''); setBusy(false);
+    }
+  }
+
+  async function refreshSession() {
+    setBusy(true); setError('');
+    try {
+      const current = await requestJson<User>('/auth/refresh', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() } });
+      setUser(current);
+    } catch (problem) {
+      if (problem instanceof ApiError && problem.status === 401) setUser(null);
+      setError(problem instanceof Error ? problem.message : 'Session refresh failed.');
+    } finally { setBusy(false); }
+  }
+
+  async function updateIncident(incident: Incident, action: 'acknowledge' | 'resolve') {
+    setBusy(true); setError('');
+    try {
+      await requestJson(`/alerts/${incident.id}/${action}`, { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() }, body: {} });
+      await load();
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not update alert.'); }
+    finally { setBusy(false); }
+  }
+
+  async function createCleaningTask(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!targetRoom || !taskTitle.trim()) return;
+    setBusy(true); setError('');
+    try {
+      await requestJson('/cleaning/tasks', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() }, body: { washroom_id: targetRoom.washroom_id, title: taskTitle.trim(), assignee_id: assigneeId || null, incident_id: taskIncidentId || null } });
+      setTaskTitle(''); setAssigneeId(''); setTaskIncidentId(''); await load();
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not create cleaning task.'); }
+    finally { setBusy(false); }
+  }
+
+  async function updateTask(task: Task, action: 'start' | 'complete' | 'cancel') {
+    if (action === 'cancel' && !taskNote.trim()) { setError('Enter a cancellation reason in the task note field.'); return; }
+    setBusy(true); setError('');
+    try {
+      await requestJson(`/cleaning/tasks/${task.id}/${action}`, { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() }, ...(action === 'complete' ? { body: { note: taskNote.trim() || null } } : action === 'cancel' ? { body: { reason: taskNote.trim() } } : {}) });
+      await load();
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not update cleaning task.'); }
+    finally { setBusy(false); }
+  }
+
+  if (!sessionChecked) return <main className="api-workspace"><section className="api-card"><h1>IoTSense</h1><p>Checking your workspace session…</p></section></main>;
+  if (!user) return <main className="api-workspace"><section className="api-login api-card">
+    <div className="api-brand"><Activity /><span><b>IoTSense</b><small>Live facility workspace</small></span></div>
+    <h1>Sign in to view live readings</h1><p>Use your IoTSense workspace account. Readings come from the connected ESP32 device and are scoped to your organization.</p>
+    {error && <div className="api-error" role="alert">{error}</div>}
+    <form onSubmit={signIn}><label>Email address<input required type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} /></label><label>Password<input required type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="button button-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button></form>
+    <p className="api-subtle">The account must already be provisioned by an IoTSense administrator.</p>
+  </section></main>;
+
+  const device = targetRoom?.devices.find((item) => item.id === targetRoom.latest?.device_id) ?? targetRoom?.devices[0];
+  const latest = targetRoom?.latest;
+  const secondsOld = latest ? Math.max(0, Math.floor((Date.now() - new Date(latest.received_at).getTime()) / 1000)) : null;
+  const reporting = Boolean(device && ['online', 'degraded'].includes(device.status) && secondsOld !== null && secondsOld <= 30);
+  const cards = readings.length ? readings : [
+    { sensor_key: 'mq135', metric: 'analog_raw', value: null, unit: 'count', quality: 'missing', metadata: {} },
+    { sensor_key: 'mq3', metric: 'analog_raw', value: null, unit: 'count', quality: 'missing', metadata: {} },
+    { sensor_key: 'bme680', metric: 'temperature_c', value: null, unit: 'Cel', quality: 'missing', metadata: {} },
+    { sensor_key: 'bme680', metric: 'relative_humidity_pct', value: null, unit: '%', quality: 'missing', metadata: {} },
+    { sensor_key: 'bme680', metric: 'pressure_pa', value: null, unit: 'Pa', quality: 'missing', metadata: {} },
+    { sensor_key: 'bme680', metric: 'gas_resistance_ohm', value: null, unit: 'Ohm', quality: 'missing', metadata: {} },
+    ] as Reading[];
+
+  return <div className="app-shell">
+    {mobileOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
+    <aside className={`sidebar ${mobileOpen ? 'sidebar-open' : ''}`}>
+      <div className="brand-lockup"><div className="brand-mark"><Activity size={19} /></div><div><strong>IoTSense</strong><span>Facility intelligence</span></div><button className="icon-button close-nav" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={18} /></button></div>
+      <nav className="side-nav" aria-label="Main navigation"><div className="nav-caption">WORKSPACE</div>{[
+        ['overview', 'Dashboard'], ['rooms', 'Washrooms'], ['readings', 'Sensor detail'],
+        ['history', 'Reading history'], ['analytics', 'Analytics'], ['operations', 'Alerts & cleaning'],
+      ].map(([id, label]) => <button key={id} className={`nav-item ${section === id ? 'nav-item-active' : ''}`} onClick={() => { setSection(id); setMobileOpen(false); document.getElementById(`persisted-${id}`)?.scrollIntoView({ behavior: 'smooth' }); }}><Activity size={17} /><span>{label}</span></button>)}</nav>
+      <div className="sidebar-bottom"><b>{user.display_name}</b><p>{user.role.replaceAll('_', ' ')}</p></div>
+    </aside>
+    <main className="main-column api-workspace" id="persisted-overview">
+    <header className="api-header"><button className="icon-button menu-toggle" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={18} /></button><div className="api-brand"><Activity /><span><b>IoTSense</b><small>Facility intelligence</small></span></div><div className="api-user"><span>{user.display_name} · {user.role.replaceAll('_', ' ')}</span><button className="button button-secondary" disabled={busy} onClick={() => void refreshSession()}><RefreshCw size={14} />Refresh session</button><button className="button button-secondary" disabled={busy} onClick={() => void signOut()}><LogOut size={15} />Sign out</button></div></header>
+    <section className="api-status" aria-live="polite"><span className={`api-dot ${reporting ? 'is-online' : ''}`} /><b>{reporting ? device?.status === 'degraded' ? 'Device reporting · sensor degraded' : 'Device reporting' : latest ? 'Device data is stale' : 'Waiting for device readings'}</b><span>{loading ? 'Refreshing…' : latest ? `ESP32 · sequence ${latest.sequence} · received ${new Date(latest.received_at).toLocaleString()}` : 'Connect the configured ESP32 gateway and send its telemetry to this workspace.'}</span><button className="button button-secondary" onClick={() => void load()} disabled={loading}><RefreshCw size={14} />Refresh</button></section>
+    {error && <div className="api-error" role="alert">{error}</div>}
+    {dashboard && <>
+      <div className="api-heading"><div><div className="api-eyebrow">LIVE DATA · {dashboard.source_state.replaceAll('_', ' ')}</div><h1>Facility overview</h1><p>Organization-scoped readings and device status from the backend.</p></div><label className="api-facility-filter">Facility<select aria-label="Filter by facility" value={selectedFacility} onChange={(event) => setSelectedFacility(event.target.value)}><option value="">All facilities</option>{facilities.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label></div>
+      <section className="api-summary-grid"><article className="api-card"><small>Washrooms monitored</small><strong>{dashboard.washroom_count}</strong></article><article className="api-card"><small>Devices reporting</small><strong>{dashboard.washrooms.filter((room) => room.device_reporting).length}</strong></article><article className="api-card"><small>Numeric scores available</small><strong>{dashboard.washrooms.filter((room) => room.score?.value != null).length}</strong></article><article className="api-card"><small>Open alerts</small><strong>{dashboard.active_alert_count}</strong></article></section>
+      {user.organization_id && <section className="api-card api-operations"><div className="api-section-heading"><div><h2>In-app notifications</h2><p>Incident notices are persisted once per recipient; email delivery is not enabled.</p></div><label className="api-preference-toggle"><input type="checkbox" checked={notificationPreferences?.event_preferences.incidents !== false} onChange={(event) => void toggleIncidentNotifications(event.target.checked)} />Incident notifications</label></div>{notifications.map((notification) => <div className="api-operation-row" key={notification.id}><div><b>{notification.title}</b><small>{notification.body}</small><small>{new Date(notification.created_at).toLocaleString()}{notification.read_at ? ' · read' : ' · unread'}</small></div>{!notification.read_at && <button className="button button-secondary" onClick={() => void markNotificationRead(notification)}>Mark read</button>}</div>)}{notifications.length === 0 && <p className="api-subtle">No notifications yet.</p>}{notificationPreferences && <p className="api-subtle">{notificationPreferences.delivery_note}</p>}</section>}
+      <section className="api-card api-room-list" id="persisted-rooms"><div className="api-section-heading"><div><h2>Washroom status</h2><p>Values come from persisted device telemetry and score records.</p></div></div>{dashboard.washrooms.map((room) => <div className="api-room-row" key={room.id}><div><b>{room.name}</b><small>{room.facility_name}</small></div><span>{room.score?.value == null ? 'No score' : `${room.score.value} · ${room.status}`}</span><span>{room.device_reporting ? room.device_status === 'degraded' ? 'Reporting · degraded' : 'Reporting' : room.device_status === 'not_configured' ? 'No device assigned' : room.last_telemetry_at ? 'Stale / offline' : 'Waiting for device'}</span><small>{room.last_telemetry_at ? new Date(room.last_telemetry_at).toLocaleString() : 'No telemetry yet'}</small></div>)}</section>
+    </>}
+    <label className="api-facility-filter">Washroom<select aria-label="Select washroom" value={targetRoom?.washroom_id ?? ''} onChange={(event) => setSelectedRoom(event.target.value)}>{rooms.map((room) => <option key={room.washroom_id} value={room.washroom_id}>{room.name}</option>)}</select></label>
+    <div className="api-heading"><div><div className="api-eyebrow">{targetRoom ? `${targetRoom.facility.name} · ${targetRoom.location_label ?? 'Washroom'}` : 'LIVE WORKSPACE'}</div><h1>{targetRoom?.name ?? 'North Wing · Washroom 1'}</h1><p>Current persisted sensor measurements. Every value includes its unit, quality and source.</p></div><div className="api-refresh"><Clock3 size={15} /> {updatedAt ? `Updated ${new Date(updatedAt).toLocaleTimeString()}` : 'No update yet'}</div></div>
+    {!targetRoom && <section className="api-card api-empty"><Building2 /><h2>Washroom is not configured in this account</h2><p>The API returned {rooms.length} active washroom{rooms.length === 1 ? '' : 's'} for this organization, but none matched North Wing · Washroom 1.</p></section>}
+    {targetRoom && <>
+      <section className="api-overview api-card"><div><span>HYGIENE INDICATOR</span><strong>{!targetRoom.hygiene_score ? 'Not calculated' : targetRoom.hygiene_score.value == null ? 'Unknown · no numeric score' : `${targetRoom.hygiene_score.value} / 100 · ${targetRoom.hygiene_score.classification}`}</strong><small>{targetRoom.hygiene_score ? `${targetRoom.hygiene_score.algorithm_version} · ${targetRoom.hygiene_score.quality} · ${targetRoom.hygiene_score.source_mode} · ${new Date(targetRoom.hygiene_score.calculated_at).toLocaleString()}` : 'No backend evaluation has been stored.'}</small>{targetRoom.hygiene_score?.explanation.slice(0, 3).map((line, index) => <small key={`${index}-${line}`}>{line}</small>)}</div><div><span>DEVICE</span><strong>{device?.status ?? 'Not assigned'}</strong><small>{device ? `${device.name}${device.firmware_version ? ` · firmware ${device.firmware_version}` : ''}${device.sensors.length ? ` · configured sensors: ${device.sensors.map((sensor) => `${sensor.sensor_key} (${sensor.status})`).join(', ')}` : ''}` : 'Assign a device to this washroom to receive readings.'}</small></div></section>
+      <section className="api-section-heading" id="persisted-readings"><div><h2>Current readings</h2><p>{latest ? `Observed ${new Date(latest.observed_at).toLocaleString()} · sequence ${latest.sequence}` : 'No telemetry has been persisted for this washroom yet.'}</p></div><span>{latest?.source_mode.replaceAll('_', ' ') ?? 'No data'}</span></section>
+      <section className="api-reading-grid">{cards.map((reading, index) => <article className="api-card api-reading" key={`${reading.sensor_key}-${reading.metric}-${index}`}><div className="api-reading-icon">{reading.metric.includes('temperature') ? <Thermometer /> : reading.metric.includes('humidity') ? <Droplets /> : reading.metric.includes('pressure') ? <Gauge /> : <Wind />}</div><small>{readingName(reading)}</small><strong>{displayValue(reading)}</strong><span className={`api-quality quality-${reading.quality}`}>{reading.quality.replaceAll('_', ' ')}</span><p>{sourceLabel(reading)}</p></article>)}</section>
+      <section className="api-history-header" id="persisted-history"><div><h2>Reading history</h2><p>Time-bounded backend records using the selected report time range.</p></div><button className="button button-secondary" onClick={() => void loadHistory()} disabled={historyLoading}><RefreshCw size={14} />{historyLoading ? 'Loading…' : historyLoaded ? 'Refresh history' : 'Load history'}</button></section>
+      {historyLoaded && <section className="api-card api-history"><div className="table-wrap"><table><thead><tr><th>Observed</th><th>Sensor</th><th>Value</th><th>Quality</th><th>Source</th></tr></thead><tbody>{historyRows.map((row) => <tr key={`${row.event_id}-${row.sensor_key}-${row.metric}`}><td>{new Date(row.observed_at).toLocaleString()}</td><td>{readingName(row)}</td><td>{displayValue(row)}</td><td>{row.quality.replaceAll('_', ' ')}</td><td>{row.source_mode.replaceAll('_', ' ')}</td></tr>)}</tbody></table>{historyRows.length === 0 && <p className="api-subtle">No stored readings in the selected period.</p>}</div></section>}
+      <section className="api-history-header" id="persisted-analytics"><div><h2>Stored analytics · last 24 hours</h2><p>Selected averages grouped by metric, quality, and source in UTC. Empty periods are not interpolated.</p></div><div className="api-action-group"><label>Time range<select aria-label="Report time range" value={reportHours} onChange={(event) => setReportHours(event.target.value)}><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option></select></label><label>Interval<select aria-label="Report interval" value={reportInterval} onChange={(event) => setReportInterval(event.target.value)}><option value="5m">5 minutes</option><option value="1h">Hour</option><option value="1d">Day</option></select></label><label>Source<select aria-label="Report source" value={reportSource} onChange={(event) => setReportSource(event.target.value)}><option value="">All sources</option><option value="live_hardware">Physical hardware</option><option value="simulation">Simulation</option></select></label><button className="button button-secondary" onClick={() => void loadAnalytics()} disabled={analyticsBusy}><RefreshCw size={14} />{analyticsBusy ? 'Loading…' : 'Load report'}</button><button className="button button-secondary" onClick={() => void exportAnalytics()} disabled={analyticsBusy || !reportWindow}>Export CSV</button></div></section>
+      {analytics?.has_more && <button className="button button-secondary" disabled={analyticsBusy} onClick={() => void loadAnalytics(true)}>Load more report rows</button>}{historyLoaded && historyMore && <button className="button button-secondary" disabled={historyLoading} onClick={() => void loadHistory(true)}>Load more history</button>}{analytics && <><section className="api-summary-grid api-analytics-summary"><article className="api-card"><small>Incidents opened</small><strong>{analytics.summary.incidents_opened}</strong></article><article className="api-card"><small>Incidents resolved</small><strong>{analytics.summary.incidents_resolved}</strong></article><article className="api-card"><small>Cleaning tasks completed</small><strong>{analytics.summary.cleaning_tasks_completed}</strong></article><article className="api-card"><small>Device coverage · reporting / configured</small><strong>{analytics.summary.device_reporting_coverage_percent == null ? '—' : `${analytics.summary.device_reporting_coverage_percent}%`}</strong></article><article className="api-card"><small>Average alert response</small><strong>{analytics.summary.average_incident_response_seconds == null ? '—' : `${Math.round(analytics.summary.average_incident_response_seconds / 60)} min`}</strong></article><article className="api-card"><small>Average task duration</small><strong>{analytics.summary.average_cleaning_task_seconds == null ? '—' : `${Math.round(analytics.summary.average_cleaning_task_seconds / 60)} min`}</strong></article></section><section className="api-card api-history"><div className="table-wrap"><table><thead><tr><th>Bucket (UTC)</th><th>Washroom ID</th><th>Metric / algorithm</th><th>Average</th><th>Unit</th><th>Quality</th><th>Source</th><th>Samples</th></tr></thead><tbody>{analytics.points.map((point, index) => <tr key={`${point.observed_at}-${point.metric}-${point.quality}-${point.source_mode}-${index}`}><td>{new Date(point.observed_at).toISOString()}</td><td>{point.washroom_id}</td><td>{point.metric}</td><td>{point.value == null ? 'Unavailable' : Number(point.value.toFixed(3))}</td><td>{point.unit}</td><td>{point.quality.replaceAll('_', ' ')}</td><td>{point.source_mode.replaceAll('_', ' ')}</td><td>{point.sample_count}</td></tr>)}</tbody></table>{analytics.points.length === 0 && <p className="api-subtle">No persisted observations in this UTC window.</p>}</div></section></>}
+      <section className="api-operations-grid" id="persisted-operations">
+        <section className="api-card api-operations"><div className="api-section-heading"><div><h2>Live alerts</h2><p>Incidents are created only from approved calibrated live sensor evidence.</p></div></div>
+          {incidents.filter((item) => item.washroom_id === targetRoom.washroom_id).map((item) => <div className="api-operation-row" key={item.id}><div><b>{item.title}</b><small>{item.severity} · {item.status} · {new Date(item.opened_at).toLocaleString()}</small><small>{item.evidence_summary}</small></div>{item.status === 'open' && user.role !== 'viewer' && <button className="button button-secondary" disabled={busy} onClick={() => void updateIncident(item, 'acknowledge')}>Acknowledge</button>}{item.status !== 'resolved' && user.role !== 'viewer' && <button className="button button-secondary" disabled={busy} onClick={() => void updateIncident(item, 'resolve')}>Resolve</button>}</div>)}
+          {!incidents.some((item) => item.washroom_id === targetRoom.washroom_id) && <p className="api-subtle">No live incidents for this washroom.</p>}
+        </section>
+        <section className="api-card api-operations"><div className="api-section-heading"><div><h2>Cleaning tasks</h2><p>Completion records staff-reported work; it is not automatic sensor verification.</p></div></div>
+          {['super_admin', 'facility_admin'].includes(user.role) && <form className="api-task-form" onSubmit={(event) => void createCleaningTask(event)}><input aria-label="Cleaning task title" maxLength={160} required placeholder="Create a cleaning task" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} /><select aria-label="Assign to maintenance staff" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}><option value="">Unassigned</option>{staff.map((member) => <option key={member.id} value={member.id}>{member.display_name}</option>)}</select><select aria-label="Related incident" value={taskIncidentId} onChange={(event) => setTaskIncidentId(event.target.value)}><option value="">No linked incident</option>{incidents.filter((item) => item.washroom_id === targetRoom.washroom_id && item.status !== 'resolved').map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select><button className="button button-primary" disabled={busy}>Create</button></form>}
+          <label>Task completion note or cancellation reason<input aria-label="Task note" maxLength={1000} value={taskNote} onChange={(event) => setTaskNote(event.target.value)} /></label>
+          {tasks.filter((item) => item.washroom_id === targetRoom.washroom_id).map((item) => <div className="api-operation-row" key={item.id}><div><b>{item.title}</b><small>{item.status.replaceAll('_', ' ')}{item.assignee_id ? ` · staff ${item.assignee_id.slice(0, 8)}` : ' · unassigned'}</small><small>Created {new Date(item.created_at).toLocaleString()}</small>{item.incident_id && <small>Linked incident � {item.incident_id}</small>}{item.events?.map((event) => <small key={event.id}>{event.event_type} � {new Date(event.occurred_at).toLocaleString()}{event.note ? ` � ${event.note}` : ''}</small>)}</div>{item.status === 'assigned' && (['super_admin', 'facility_admin'].includes(user.role) || item.assignee_id === user.id) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'start')}>Start</button>}{item.status === 'in_progress' && (['super_admin', 'facility_admin'].includes(user.role) || item.assignee_id === user.id) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'complete')}>Complete</button>}{['super_admin', 'facility_admin'].includes(user.role) && ['assigned', 'in_progress'].includes(item.status) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'cancel')}>Cancel</button>}</div>)}
+          {!tasks.some((item) => item.washroom_id === targetRoom.washroom_id) && <p className="api-subtle">No cleaning tasks for this washroom.</p>}
+        </section>
+      </section>
+      <section className="api-card api-note"><AlertTriangle size={17} /><p>MQ readings are displayed as device-reported ADC/relative sensor values. They are not ppm or laboratory measurements. Any numeric score is an environmental indicator using approved, calibrated MQ-135 input; it is not proof of cleanliness or pathogen absence.</p></section>
+    </>}
+    <footer className="api-footer">{user.email} · organization-scoped live data · polls every 5 seconds{secondsOld !== null ? ` · last telemetry ${secondsOld}s ago` : ''}</footer>
+  </main></div>;
+}

@@ -255,6 +255,7 @@ class ScoreInput(Base):
 class Incident(Base):
     __tablename__ = "incidents"
     __table_args__ = (
+        UniqueConstraint("deduplication_key", name="uq_incidents_deduplication_key"),
         Index("ix_incidents_washroom_status", "washroom_id", "status"),
         Index("ix_incidents_opened_at", "opened_at"),
     )
@@ -378,6 +379,7 @@ class AuditLog(Base):
 class NotificationPreference(TimestampMixin, Base):
     __tablename__ = "notification_preferences"
     __table_args__ = (
+        UniqueConstraint("organization_id", "user_id", name="uq_notification_preferences_user"),
         Index("ix_notification_preferences_organization", "organization_id"),
     )
 
@@ -391,3 +393,29 @@ class NotificationPreference(TimestampMixin, Base):
     channels: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     event_preferences: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     quiet_hours: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("user_id", "event_key", name="uq_notifications_user_event"),
+        Index("ix_notifications_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    organization_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    incident_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="RESTRICT")
+    )
+    event_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

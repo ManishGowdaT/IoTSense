@@ -1,0 +1,9 @@
+{
+  "additionalFiles": "",
+  "compiler.optimization_flags": "-Os",
+  "customBuildProperties": "",
+  "fqbn": "esp32:esp32:esp32",
+  "hardwareFolders": "C:\\Users\\Manish gowda\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12,C:\\Users\\Manish gowda\\AppData\\Local\\Arduino15\\packages\\esp32\\hardware\\esp32\\3.3.12",
+  "otherLibrariesFolders": "C:\\Arduino\\libraries,C:\\Users\\Manish gowda\\OneDrive\\문서\\Arduino\\libraries",
+  "sketchLocation": "C:\\Users\\Manish gowda\\Downloads\\IoTSense\\output\\phase-1-sketch\\IoTSenseLive"
+}

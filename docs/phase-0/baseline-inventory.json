@@ -1,0 +1,81 @@
+{
+  "roadmap_pdf": "C:/Users/Manish gowda/Downloads/IoTSense_Complete_Phase_Wise_Implementation_Plan.pdf",
+  "roadmap_phases": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+  ],
+  "repository_head": "6a50c1b0b130593b458cef370c07f4c782a11f1b",
+  "git_describe": "6a50c1b",
+  "working_tree": "dirty before Phase 0; pre-existing modifications and untracked files preserved",
+  "runtime": {
+    "node": "v24.11.0",
+    "npm": "11.6.1",
+    "python": "Python 3.12.0",
+    "backend_venv_python": "Python 3.12.0",
+    "vite": "6.4.5",
+    "fastapi": "0.115.6",
+    "postgresql": null,
+    "postgresql_server": "not running locally during Phase 0 acceptance; isolated Phase 2 PostgreSQL HTTP + restore rehearsal is recorded in docs/operations/Phase-2-Integration-Results.json",
+    "postgresql_server_tools": "PostgreSQL 18.6 (server stopped during this acceptance)",
+    "arduino_cli": "1.5.1"
+  },
+  "frontend": {
+    "package": "iotsense-frontend",
+    "version": "0.1.0",
+    "scripts": {
+      "dev": "vite --configLoader runner --host 0.0.0.0",
+      "build": "tsc -b && vite build --configLoader runner",
+      "preview": "vite preview --configLoader runner --host 0.0.0.0",
+      "demo": "npm run build && vite preview --configLoader runner --host 0.0.0.0",
+      "test": "node --test tests/*.test.mjs ../firmware/esp32/tests/*.test.mjs"
+    }
+  },
+  "firmware": {
+    "file": "firmware/esp32/IoTSenseLive.ino",
+    "sampling_interval_ms": 2000,
+    "verified_user_wiring": "ESP32; BME680 0x76 SDA21/SCL22; MQ-135 GPIO34; MQ-3 GPIO35 through dividers",
+    "latest_firmware_upload_status": "not confirmed from current filesystem evidence",
+    "compiled_provenance": {
+      "board": "esp32:esp32:esp32",
+      "esp32_core": "3.3.12",
+      "adafruit_bme680": "2.0.6",
+      "adafruit_unified_sensor": "1.1.15",
+      "adafruit_busio": "1.17.4",
+      "evidence": "docs/hardware/Phase-1-Validation-Record.md; compile evidence historical, no upload in this Phase 0 increment"
+    }
+  },
+  "database_migrations": [
+    "0001_initial_schema",
+    "0002_auth_sessions",
+    "0003_incident_deduplication",
+    "0004_in_app_notifications"
+  ],
+  "baseline_reference_policy": "HEAD SHA recorded; no tag created because the user working tree already contained extensive uncommitted work at baseline capture.",
+  "api_contract_note": "backend/openapi.yaml has 39 paths; FastAPI runtime schema has 33 paths. See route-inventory.json for exact path/method gaps including path-parameter naming mismatches.",
+  "scoring_baseline": {
+    "prototype_comparator": "M2 legacy 50/50 normalized MQ-135 relative response and BME680 gas/VOC response; MQ-3 +10 cleaning bonus when configured trigger conditions occur; demo ranges in frontend/src/features/live/hygiene.ts",
+    "server_live_engine": "hygiene-v1 in backend/app/services/rules_v1.py; MQ-135 relative index only; requires approved calibration and explicit score bands; separate rules, not M2",
+    "authoritative_live_score": "backend only; currently unknown until calibration and score-band approval are configured",
+    "paper_target_engine": "Phase 5, after Phase 4 characterization/calibration; four-channel validity-aware weighted fusion"
+  },
+  "phase0_verification": {
+    "frontend_tests": "27 passed on 2026-11-30",
+    "frontend_build": "TypeScript and Vite production build passed on 2026-11-30",
+    "migration_sql": "offline Alembic upgrade generated output/phase0-migrations.sql for revisions 0001-0004",
+    "database_server": "not running locally on 2026-11-30; historical isolated PostgreSQL migration/API/restore evidence is recorded on 2026-11-08",
+    "api_contract": "33 runtime OpenAPI paths compared against 39 paths in backend/openapi.yaml; exact differences recorded in route-inventory.json",
+    "tracked_secrets": "no tracked backend/secrets or secrets paths; active integration credential file is git-ignored",
+    "ui_screenshot": "not captured during this documentation-only baseline update"
+  }
+}

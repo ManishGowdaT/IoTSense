@@ -1,0 +1,536 @@
+{
+  "/api/ingest": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/alerts": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/alerts/{incidentId}/acknowledge": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "POST"
+    ]
+  },
+  "/api/v1/alerts/{incidentId}/resolve": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "POST"
+    ]
+  },
+  "/api/v1/alerts/{incident_id}/acknowledge": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "POST"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/alerts/{incident_id}/resolve": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "POST"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/analytics": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/analytics/export.csv": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/audit-logs": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET"
+    ]
+  },
+  "/api/v1/auth/login": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/auth/logout": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/auth/me": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/auth/password-reset/confirm": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/auth/password-reset/request": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/auth/refresh": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/cleaning/tasks": {
+    "runtime_methods": [
+      "GET",
+      "POST"
+    ],
+    "declared_methods": [
+      "GET",
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/cleaning/tasks/{taskId}": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET"
+    ]
+  },
+  "/api/v1/cleaning/tasks/{taskId}/cancel": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "POST"
+    ]
+  },
+  "/api/v1/cleaning/tasks/{taskId}/complete": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "POST"
+    ]
+  },
+  "/api/v1/cleaning/tasks/{taskId}/start": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "POST"
+    ]
+  },
+  "/api/v1/cleaning/tasks/{task_id}": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "GET"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/cleaning/tasks/{task_id}/cancel": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "POST"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/cleaning/tasks/{task_id}/complete": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "POST"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/cleaning/tasks/{task_id}/start": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "POST"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/dashboard": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/devices": {
+    "runtime_methods": [
+      "GET",
+      "POST"
+    ],
+    "declared_methods": [
+      "GET",
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/devices/{deviceId}": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET"
+    ]
+  },
+  "/api/v1/devices/{deviceId}/revoke": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "POST"
+    ]
+  },
+  "/api/v1/devices/{deviceId}/rotate-key": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "POST"
+    ]
+  },
+  "/api/v1/devices/{device_id}": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "GET"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/devices/{device_id}/revoke": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "POST"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/devices/{device_id}/rotate-key": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "POST"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/health": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "GET"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/notifications": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/notifications/preferences": {
+    "runtime_methods": [
+      "GET",
+      "PUT"
+    ],
+    "declared_methods": [
+      "GET",
+      "PUT"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/notifications/{notificationId}/read": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "POST"
+    ]
+  },
+  "/api/v1/notifications/{notification_id}/read": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "POST"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/ready": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "GET"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/sensors/{sensorId}": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET"
+    ]
+  },
+  "/api/v1/sensors/{sensorId}/history": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET"
+    ]
+  },
+  "/api/v1/settings": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET",
+      "PATCH"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET",
+      "PATCH"
+    ]
+  },
+  "/api/v1/telemetry": {
+    "runtime_methods": [
+      "POST"
+    ],
+    "declared_methods": [
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/telemetry/sequence": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/users": {
+    "runtime_methods": [
+      "GET",
+      "POST"
+    ],
+    "declared_methods": [
+      "GET",
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/users/{userId}": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "DELETE"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "DELETE"
+    ]
+  },
+  "/api/v1/users/{user_id}": {
+    "runtime_methods": [
+      "DELETE"
+    ],
+    "declared_methods": [],
+    "runtime_not_in_contract": [
+      "DELETE"
+    ],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/washrooms": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET",
+      "POST"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET",
+      "POST"
+    ]
+  },
+  "/api/v1/washrooms/live": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/api/v1/washrooms/{washroomId}": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET",
+      "PATCH"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET",
+      "PATCH"
+    ]
+  },
+  "/api/v1/washrooms/{washroomId}/history": {
+    "runtime_methods": [
+      "GET"
+    ],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": []
+  },
+  "/health": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET"
+    ]
+  },
+  "/ready": {
+    "runtime_methods": [],
+    "declared_methods": [
+      "GET"
+    ],
+    "runtime_not_in_contract": [],
+    "contract_not_in_runtime": [
+      "GET"
+    ]
+  }
+}

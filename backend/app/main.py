@@ -6,11 +6,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.auth import router as auth_router, users_router
+from app.api.analytics import router as analytics_router
+from app.api.dashboard import router as dashboard_router
 from app.api.devices import router as devices_router
 from app.api.health import router as health_router
+from app.api.notifications import router as notifications_router
+from app.api.operations import router as operations_router
 from app.api.telemetry import legacy_router as telemetry_legacy_router, router as telemetry_router
+from app.api.washrooms import router as washrooms_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 
@@ -35,6 +41,11 @@ app.include_router(users_router, prefix=settings.api_prefix)
 app.include_router(devices_router, prefix=settings.api_prefix)
 app.include_router(telemetry_router)
 app.include_router(telemetry_legacy_router)
+app.include_router(washrooms_router)
+app.include_router(dashboard_router)
+app.include_router(operations_router, prefix=settings.api_prefix)
+app.include_router(analytics_router)
+app.include_router(notifications_router)
 
 if settings.cors_origins:
     app.add_middleware(
@@ -44,6 +55,9 @@ if settings.cors_origins:
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID", "X-Device-Key"],
     )
+
+if settings.app_env.casefold() == "production":
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
 
 
 @app.middleware("http")
@@ -56,6 +70,15 @@ async def request_context(request: Request, call_next):  # type: ignore[no-untyp
     response = await call_next(request)
     duration_ms = round((time.perf_counter() - started) * 1000, 2)
     response.headers["X-Request-ID"] = request_id
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith(settings.api_prefix):
+        response.headers.setdefault("Cache-Control", "no-store")
+    if settings.app_env.casefold() == "production":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
     logger.info(
         "http_request",
         extra={

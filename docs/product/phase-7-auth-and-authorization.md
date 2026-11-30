@@ -31,7 +31,7 @@ The shared `require_roles` dependency is available for subsequent protected rout
 
 ## Limitations carried forward
 
-- Login throttling is in-process memory. It is suitable only for this single-process development foundation; production deployment must use a shared rate-limit store and must retain network-level throttling.
+- Development login throttling uses in-process memory. Production requires the authenticated Redis TLS store in `RATE_LIMIT_STORE_URL`; its fixed-window counter is shared across workers and fails closed when Redis is unavailable. Retain network-level throttling at the trusted edge, and do not trust forwarded IP headers from arbitrary clients.
 - SMTP is the only reset/invitation delivery path and must be configured; otherwise password-reset requests remain generic but do not send mail, and invitation creation returns 503.
 - Organization/facility provisioning beyond the local organization bootstrap, facility-level membership, user profile/password change, and full authorization for operational resources remain later work.
 - The system was not started and no tests were run for this phase. The phase exit gate—demonstrating four role accounts and cross-organization denials—remains open until an environment with PostgreSQL and SMTP is configured and scenarios are exercised.

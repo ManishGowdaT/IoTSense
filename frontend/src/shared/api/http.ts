@@ -28,8 +28,10 @@ export async function requestJson<T>(path: string, options: RequestOptions = {})
   });
 
   if (!response.ok) {
-    const payload = await response.json().catch(() => undefined) as { detail?: string; code?: string } | undefined;
-    throw new ApiError(payload?.detail || `Request failed (${response.status})`, response.status, payload?.code);
+    const payload = await response.json().catch(() => undefined) as { detail?: string | { detail?: string }; code?: string } | undefined;
+    const message = typeof payload?.detail === 'string' ? payload.detail
+      : typeof payload?.detail?.detail === 'string' ? payload.detail.detail : undefined;
+    throw new ApiError(message || `Request failed (${response.status})`, response.status, payload?.code);
   }
 
   if (response.status === 204) return undefined as T;

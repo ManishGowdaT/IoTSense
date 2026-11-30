@@ -9,13 +9,14 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models import Device, Sensor, SensorReading, TelemetryEvent
+from app.models import AlertEvent, AuditLog, Device, Facility, Incident, Notification, NotificationPreference, Sensor, SensorReading, TelemetryEvent, User, Washroom
+from app.services.scoring import persist_event_score
 
 router = APIRouter(tags=["Telemetry"])
 legacy_router = APIRouter(tags=["Telemetry"])
@@ -37,7 +38,7 @@ METRIC_LIMITS: dict[str, tuple[float, float]] = {
     "gas_resistance_ohm": (0.000001, 1_000_000_000),
     "analog_raw": (0, 65_535),
     "pin_voltage_v": (0, 3.6),
-    "relative_index": (-1_000_000_000_000, 1_000_000_000_000),
+    "relative_index": (0, 100),
 }
 
 
@@ -115,6 +116,13 @@ class TelemetryRequest(BaseModel):
             raise ValueError("Firmware version cannot be blank.")
         return value
 
+    @model_validator(mode="after")
+    def unique_sensor_metrics(self) -> TelemetryRequest:
+        keys = [(item.sensor_key, item.metric) for item in self.observations]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Each sensor may report a metric only once per telemetry event.")
+        return self
+
 
 class TelemetryReceipt(BaseModel):
     telemetry_event_id: UUID
@@ -180,24 +188,75 @@ def _accept_telemetry(payload: TelemetryRequest, x_device_key: str | None, db: S
         observed_at=payload.observed_at, firmware_version=payload.firmware_version,
         source_mode="live_hardware", payload_hash=payload_hash, validation_result="accepted",
     )
-    db.add(event)
-    sensor_ids = {
-        sensor.sensor_key: sensor.id
-        for sensor in db.scalars(select(Sensor).where(Sensor.device_id == device.id))
-    }
-    for observation in payload.observations:
-        db.add(SensorReading(
-            id=uuid4(), telemetry_event_id=event.id,
-            sensor_id=sensor_ids.get(observation.sensor_key),
-            sensor_key=observation.sensor_key, metric=observation.metric,
-            raw_value=Decimal(str(observation.value)) if observation.value is not None else None,
-            normalized_value=None, unit=observation.unit, quality=observation.quality,
-            observed_at=payload.observed_at, metadata_json=observation.metadata,
-        ))
-    device.last_seen_at = now
-    device.firmware_version = payload.firmware_version
-    device.status = "degraded" if any(o.quality in {"missing", "invalid"} for o in payload.observations) else "online"
     try:
+        db.add(event)
+        # Persist the parent before dependent rows in the same transaction.
+        db.flush()
+        sensor_ids = {
+            sensor.sensor_key: sensor.id
+            for sensor in db.scalars(select(Sensor).where(Sensor.device_id == device.id))
+        }
+        for observation in payload.observations:
+            db.add(SensorReading(
+                id=uuid4(), telemetry_event_id=event.id,
+                sensor_id=sensor_ids.get(observation.sensor_key),
+                sensor_key=observation.sensor_key, metric=observation.metric,
+                raw_value=Decimal(str(observation.value)) if observation.value is not None else None,
+                normalized_value=None, unit=observation.unit, quality=observation.quality,
+                observed_at=payload.observed_at, metadata_json=observation.metadata,
+            ))
+        device.last_seen_at = now
+        device.firmware_version = payload.firmware_version
+        device.status = "degraded" if any(o.quality in {"missing", "invalid"} for o in payload.observations) else "online"
+        db.flush()
+        _, evaluation = persist_event_score(db, washroom_id=device.washroom_id, event=event)
+        candidate = evaluation.alert
+        if candidate is not None:
+            incident = Incident(
+                id=uuid4(), washroom_id=device.washroom_id,
+                incident_type="mq135_relative_index", title=candidate.title,
+                severity=candidate.severity, status="open", opened_at=now,
+                deduplication_key=candidate.deduplication_key,
+                evidence_start=candidate.evidence_start, evidence_end=candidate.evidence_end,
+                source_mode="live_hardware",
+            )
+            db.add(incident)
+            db.flush()
+            db.add(AlertEvent(
+                id=uuid4(), incident_id=incident.id, event_type="created",
+                metadata_json={"evidence_reading_id": str(candidate.evidence_observation_id)},
+            ))
+            organization_id = db.scalar(
+                select(Facility.organization_id).join(Washroom, Washroom.facility_id == Facility.id)
+                .where(Washroom.id == device.washroom_id)
+            )
+            if organization_id is not None:
+                recipients = db.scalars(select(User).where(
+                    User.organization_id == organization_id,
+                    User.status == "active",
+                    User.role.in_(("facility_admin", "maintenance_staff")),
+                ))
+                for recipient in recipients:
+                    preference = db.scalar(select(NotificationPreference).where(
+                        NotificationPreference.organization_id == organization_id,
+                        NotificationPreference.user_id == recipient.id,
+                    ))
+                    if preference is not None and (
+                        "in_app" not in preference.channels
+                        or preference.event_preferences.get("incidents", True) is False
+                    ):
+                        continue
+                    db.add(Notification(
+                        id=uuid4(), organization_id=organization_id, user_id=recipient.id,
+                        incident_id=incident.id, event_key=candidate.deduplication_key,
+                        title=candidate.title,
+                        body=f"{candidate.severity.title()} MQ-135 relative-index alert for washroom {device.washroom_id}.",
+                    ))
+            db.add(AuditLog(
+                id=uuid4(), organization_id=organization_id, actor_user_id=None,
+                action="incident.create", resource_type="incident", resource_id=str(incident.id),
+                outcome="success", metadata_json={"source_mode": "live_hardware", "severity": candidate.severity},
+            ))
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -231,6 +290,17 @@ async def ingest_telemetry(
 ) -> TelemetryReceipt:
     await _guard_payload_size(request)
     return _accept_telemetry(payload, x_device_key, db)
+
+
+@router.get("/api/v1/telemetry/sequence")
+async def telemetry_sequence(
+    x_device_key: str | None = Header(default=None, alias="X-Device-Key"),
+    db: Session = Depends(get_db),
+) -> dict[str, int | str | None]:
+    """Return the accepted sequence high-water mark for a gateway's first run."""
+    device = _device_for_key(db, x_device_key)
+    latest = db.scalar(select(func.max(TelemetryEvent.sequence)).where(TelemetryEvent.device_id == device.id))
+    return {"device_id": str(device.id), "latest_sequence": latest}
 
 
 @legacy_router.post("/api/ingest", status_code=status.HTTP_202_ACCEPTED, response_model=TelemetryReceipt, deprecated=True)

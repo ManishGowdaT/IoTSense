@@ -1,4 +1,6 @@
-# Phase 0 — Greenfield project baseline
+# Phase 0 — Greenfield project baseline (historical scaffold record)
+
+> This document records the initial scaffold assumptions and is preserved as historical evidence. It is not a statement of current repository state. The authoritative 30 November 2026 roadmap is `docs/audits/IoTSense_Complete_Phase_Wise_Implementation_Plan.md`; current implementation facts and Phase 0 progress are in `docs/phase-0/phase-status-crosswalk.md` and `docs/phase-0/baseline-inventory.json`. The original assumptions that no app/tests/API existed are now superseded by the current repository.
 
 **Status:** Initial baseline created. Application implementation has not started.
 

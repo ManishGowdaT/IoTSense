@@ -48,6 +48,26 @@ the `iotsense_csrf` cookie in the `X-CSRF-Token` header. `GET /api/v1/auth/me` r
 the current user and organization scope. `POST /api/v1/users` creates an invitation;
 `DELETE /api/v1/users/{id}` deactivates that user and revokes their sessions.
 
+`GET /api/v1/dashboard` returns the signed-in user's persisted dashboard summary;
+`GET /api/v1/washrooms/live` returns the signed-in user's active washrooms, assigned
+devices and newest persisted telemetry event with per-reading units and quality. It
+these are organization-scoped (except for platform super admins). Reading history is
+available at `/api/v1/washrooms/{washroomId}/history` with a required `from`/`to`
+range of at most 31 days and bounded page size. The frontend can enable
+this view with `VITE_DATA_MODE=live`; Vite proxies `/api` to `127.0.0.1:8000` by
+default. This route reports only persisted hygiene scores; it does not synthesize a
+score when the calculation phase has not created one.
+
+Every accepted physical telemetry event is evaluated by `hygiene-v1` and its
+result plus exact MQ-135 relative-index input references are committed in the same
+transaction as the readings. Raw/uncalibrated MQ, MQ-3 and BME680 values cannot
+produce a numeric score. A numeric result requires a versioned Sensor calibration
+record with an explicit approval record (`calibration_version`, `baseline_index`,
+`attention_index`, and `approval.status`, `approval.approved_by`, `approval.approved_at`)
+and explicitly configured/versioned score bands. Until then, the backend persists
+an `unknown` result with a reason. Set the optional hygiene band variables in `.env`
+only after the project calibration and score-band review; no defaults create a score.
+
 Administrators can provision devices at `POST /api/v1/devices`; the returned
 `device_key` is shown once. Store it in the device's protected configuration. The API
 stores only its SHA-256 digest. Rotate with `POST /api/v1/devices/{id}/rotate-key` or
@@ -59,8 +79,11 @@ select a source mode. MQ measurements are stored as raw or relative values, not 
 
 The compose credentials are for local development only. Replace them with managed
 secrets and a restricted database user before deploying anywhere shared or public.
-Login throttling currently uses process memory, so run only one API process locally;
-production must use a shared rate-limit store and edge/network throttling.
+Development login throttling uses process memory. Production requires an authenticated
+Redis TLS URL in `RATE_LIMIT_STORE_URL`; Redis is shared across API workers and the
+API fails closed if it is unavailable. Keep edge/network rate limiting enabled as a
+second layer. Forwarded client IP headers must be trusted only from the configured
+reverse proxy.
 
 ## Schema changes
 

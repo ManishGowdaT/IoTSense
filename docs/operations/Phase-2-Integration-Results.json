@@ -1,0 +1,29 @@
+{
+  "checked_at": "2026-11-08T10:16:39.886465+00:00",
+  "database": "iotsense_phase2",
+  "port": 55432,
+  "capture": "phase-1-com13-environment-run.log",
+  "frames_submitted": 33,
+  "room_id": "a6b65091-455f-46de-a9fb-3cc9c36e03d6",
+  "http_login": true,
+  "http_provisioning": true,
+  "http_replay": true,
+  "http_duplicate_retry": true,
+  "durable_outbox_restart": true,
+  "acknowledged_replay_suppressed": true,
+  "exact_raw_values_in_postgresql": true,
+  "revoked_key_rejected": true,
+  "persisted_event_count": 66,
+  "physical_serial_deferred": true,
+  "backup_restore": {
+    "restored_database": "iotsense_restore_9f51d11d1f84",
+    "archive_sha256": "77636bbc825cfea5e83d1c7b14f19ea2fae19ad3e98553f23be4e2045a6f29fb",
+    "matching_tables": [
+      "telemetry_events",
+      "sensor_readings",
+      "hygiene_scores",
+      "score_inputs"
+    ],
+    "schema_revision_matches": true
+  }
+}

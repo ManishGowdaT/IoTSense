@@ -1,0 +1,135 @@
+import unittest
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import uuid4
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.api.dashboard import dashboard_summary
+from app.api.washrooms import get_washroom_history, live_washrooms
+from app.db.base import Base
+from app.models import Device, Facility, HygieneScore, Incident, Organization, SensorReading, TelemetryEvent, Washroom
+
+
+class LiveWashroomReadTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite+pysqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        self.db = Session(self.engine)
+        self.org_id = uuid4()
+        org = Organization(id=self.org_id, name="Aster Campus")
+        facility = Facility(id=uuid4(), organization_id=self.org_id, name="Main building", status="active")
+        self.facility_id = facility.id
+        room = Washroom(id=uuid4(), facility_id=facility.id, name="Washroom 1", location_label="North Wing", status="active")
+        device = Device(id=uuid4(), washroom_id=room.id, name="ESP32", device_key_hash="x" * 64, status="online", firmware_version="0.2.0", last_seen_at=datetime.now(UTC))
+        event = TelemetryEvent(id=uuid4(), device_id=device.id, sequence=5, observed_at=datetime.now(UTC),
+                               firmware_version="0.2.0", source_mode="live_hardware", payload_hash="a" * 64, validation_result="accepted")
+        self.room_id, self.device_id, self.event_id = room.id, device.id, event.id
+        reading = SensorReading(id=uuid4(), telemetry_event_id=event.id, sensor_id=None, sensor_key="mq3",
+                                metric="analog_raw", raw_value=Decimal("738"), normalized_value=None,
+                                unit="count", quality="uncalibrated", observed_at=event.observed_at, metadata_json={})
+        score = HygieneScore(id=uuid4(), washroom_id=room.id, value=74, classification="moderate",
+                             algorithm_version="hygiene-v1", quality="provisional", source_mode="live_hardware",
+                             calculated_at=event.observed_at, explanation=["Persisted calculation"])
+        incident = Incident(id=uuid4(), washroom_id=room.id, incident_type="gas_indicator", title="Stored test incident",
+                            severity="medium", status="open", opened_at=event.observed_at, source_mode="live_hardware")
+        other_org = Organization(id=uuid4(), name="Other organization")
+        other_facility = Facility(id=uuid4(), organization_id=other_org.id, name="Other facility", status="active")
+        other_room = Washroom(id=uuid4(), facility_id=other_facility.id, name="Washroom 1", status="active")
+        self.other_room_id = other_room.id
+        other_incident = Incident(id=uuid4(), washroom_id=other_room.id, incident_type="sample", title="Other tenant incident",
+                                  severity="low", status="open", opened_at=datetime.now(UTC), source_mode="sample")
+        self.db.add_all([org, facility, room, device, event, reading, score, incident, other_org, other_facility, other_room, other_incident])
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def auth(self, organization_id, role="facility_admin"):
+        return SimpleNamespace(user=SimpleNamespace(organization_id=organization_id, role=role))
+
+    def test_snapshot_is_scoped_and_returns_exact_persisted_reading_and_score(self):
+        result = live_washrooms(self.db, self.auth(self.org_id))
+        self.assertEqual([item["washroom_id"] for item in result["items"]], [str(self.room_id)])
+        room = result["items"][0]
+        self.assertEqual(room["latest"]["event_id"], str(self.event_id))
+        self.assertEqual(room["latest"]["readings"][0]["value"], 738.0)
+        self.assertEqual(room["latest"]["readings"][0]["quality"], "uncalibrated")
+        self.assertEqual(room["hygiene_score"]["value"], 74)
+
+    def test_super_admin_can_view_multiple_organizations(self):
+        result = live_washrooms(self.db, self.auth(None, "super_admin"))
+        self.assertEqual({item["washroom_id"] for item in result["items"]}, {str(self.room_id), str(self.other_room_id)})
+
+    def test_dashboard_summary_uses_scoped_persisted_scores_devices_and_sources(self):
+        result = dashboard_summary(self.db, self.auth(self.org_id))
+        self.assertEqual(result["washroom_count"], 1)
+        self.assertEqual(result["active_alert_count"], 1)
+        self.assertEqual(result["source_state"], "live_hardware")
+        self.assertEqual(result["washrooms"][0]["status"], "moderate")
+        self.assertEqual(result["washrooms"][0]["active_alert_count"], 1)
+        self.assertTrue(result["washrooms"][0]["device_online"])
+
+    def test_dashboard_summary_does_not_leak_another_organization(self):
+        result = dashboard_summary(self.db, self.auth(uuid4()))
+        self.assertEqual(result["washroom_count"], 0)
+        self.assertEqual(result["active_alert_count"], 0)
+        self.assertEqual(result["washrooms"], [])
+        self.assertEqual(result["source_state"], "unavailable")
+
+    def test_dashboard_facility_filter_is_applied_to_rooms_and_alert_scope(self):
+        result = dashboard_summary(self.db, self.auth(self.org_id), self.facility_id)
+        self.assertEqual(result["washroom_count"], 1)
+        self.assertEqual(result["washrooms"][0]["facility_id"], str(self.facility_id))
+        self.assertEqual(live_washrooms(self.db, self.auth(self.org_id), uuid4())["items"], [])
+
+    def test_sample_records_never_replace_live_readings_scores_or_alerts(self):
+        now = datetime.now(UTC) + timedelta(seconds=1)
+        sample_event = TelemetryEvent(id=uuid4(), device_id=self.device_id, sequence=99, observed_at=now,
+                                      firmware_version="sample", source_mode="sample", payload_hash="b" * 64,
+                                      validation_result="accepted")
+        sample_reading = SensorReading(id=uuid4(), telemetry_event_id=sample_event.id, sensor_id=None,
+                                       sensor_key="mq3", metric="analog_raw", raw_value=Decimal("4095"),
+                                       normalized_value=None, unit="count", quality="valid",
+                                       observed_at=now, metadata_json={})
+        sample_score = HygieneScore(id=uuid4(), washroom_id=self.room_id, value=99, classification="clean",
+                                    algorithm_version="sample", quality="valid", source_mode="sample",
+                                    calculated_at=now, explanation=[])
+        sample_incident = Incident(id=uuid4(), washroom_id=self.room_id, incident_type="sample", title="Sample alert",
+                                   severity="high", status="open", opened_at=now, source_mode="sample")
+        self.db.add_all([sample_event, sample_reading, sample_score, sample_incident])
+        self.db.commit()
+
+        snapshot = live_washrooms(self.db, self.auth(self.org_id))["items"][0]
+        summary = dashboard_summary(self.db, self.auth(self.org_id))
+        self.assertEqual(snapshot["latest"]["event_id"], str(self.event_id))
+        self.assertEqual(snapshot["hygiene_score"]["value"], 74)
+        self.assertEqual(summary["active_alert_count"], 1)
+        self.assertEqual(summary["washrooms"][0]["score"]["value"], 74)
+
+    def test_user_without_organization_gets_empty_snapshot(self):
+        result = live_washrooms(self.db, self.auth(None))
+        self.assertEqual(result["items"], [])
+
+    def test_history_is_time_bounded_paginated_and_tenant_scoped(self):
+        now = datetime.now(UTC)
+        result = get_washroom_history(
+            self.room_id, now - timedelta(minutes=1), now + timedelta(minutes=1),
+            1, 1, self.auth(self.org_id), self.db,
+        )
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["value"], 738.0)
+        self.assertEqual(result["items"][0]["quality"], "uncalibrated")
+        with self.assertRaises(Exception) as error:
+            get_washroom_history(
+                self.other_room_id, now - timedelta(minutes=1), now + timedelta(minutes=1),
+                1, 100, self.auth(self.org_id), self.db,
+            )
+        self.assertEqual(getattr(error.exception, "status_code", None), 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

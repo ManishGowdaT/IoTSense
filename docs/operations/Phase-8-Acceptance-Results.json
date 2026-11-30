@@ -1,0 +1,8 @@
+{
+  "task_lifecycle": true,
+  "task_event_count": 3,
+  "analytics_points": 9,
+  "csv_export": true,
+  "notification_preferences": true,
+  "scope": "isolated PostgreSQL HTTP API"
+}

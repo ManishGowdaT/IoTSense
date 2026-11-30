@@ -34,10 +34,16 @@ class ScoreBands:
 
     clean_min: int
     moderate_min: int
+    version: str
+    approved_by: str
 
     def __post_init__(self) -> None:
         if not (0 <= self.moderate_min <= self.clean_min <= 100):
             raise ValueError("Score bands must satisfy 0 <= moderate_min <= clean_min <= 100.")
+        if not self.version.strip():
+            raise ValueError("Score band version cannot be blank.")
+        if not self.approved_by.strip():
+            raise ValueError("Score band approver cannot be blank.")
 
 
 @dataclass(frozen=True)
@@ -98,6 +104,24 @@ def _fresh(observation: Observation, now: datetime, window: timedelta) -> bool:
     return timedelta(0) <= age <= window
 
 
+def _approved_calibration(metadata: dict[str, object]) -> bool:
+    approval = metadata.get("approval")
+    if not isinstance(approval, dict) or approval.get("status") != "approved":
+        return False
+    if not isinstance(metadata.get("calibration_version"), str) or not metadata["calibration_version"].strip():
+        return False
+    if not isinstance(approval.get("approved_by"), str) or not approval["approved_by"].strip():
+        return False
+    approved_at = approval.get("approved_at")
+    if not isinstance(approved_at, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(approved_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None and parsed.utcoffset() is not None
+
+
 def evaluate(
     *,
     washroom_id: UUID,
@@ -121,21 +145,47 @@ def evaluate(
     explanations: list[str] = []
     usable: list[tuple[Observation, float, float, float]] = []
     ignored = 0
+    saw_uncalibrated = False
+    saw_stale = False
+    saw_invalid = False
+    saw_warming_up = False
 
     for reading in observations:
         if reading.sensor_key != "mq135" or reading.metric != "relative_index":
             ignored += 1
             continue
         if reading.quality != "valid" or reading.value is None or not math.isfinite(reading.value):
-            explanations.append(f"MQ-135 observation {reading.id} is not valid numeric evidence.")
+            if reading.quality == "uncalibrated":
+                saw_uncalibrated = True
+            elif reading.quality == "stale":
+                saw_stale = True
+            elif reading.quality == "warming_up":
+                saw_warming_up = True
+            else:
+                saw_invalid = True
+            explanations.append(f"MQ-135 observation {reading.id} has quality {reading.quality} or no finite numeric value.")
             continue
-        if reading.unit != "1" or not _fresh(reading, evaluated_at, fresh_window):
-            explanations.append(f"MQ-135 observation {reading.id} has an unsupported unit or is stale.")
+        if reading.unit != "1":
+            saw_invalid = True
+            explanations.append(f"MQ-135 observation {reading.id} has an unsupported unit.")
+            continue
+        if not _fresh(reading, evaluated_at, fresh_window):
+            saw_stale = True
+            explanations.append(f"MQ-135 observation {reading.id} is stale or has a future timestamp.")
+            continue
+        if not _approved_calibration(reading.calibration_metadata):
+            saw_uncalibrated = True
+            explanations.append(f"MQ-135 observation {reading.id} has no explicitly approved, versioned calibration record.")
             continue
         baseline = _calibration_number(reading.calibration_metadata, "baseline_index")
         attention = _calibration_number(reading.calibration_metadata, "attention_index")
-        if baseline is None or attention is None or attention <= baseline:
-            explanations.append(f"MQ-135 observation {reading.id} has no usable calibration anchors.")
+        if (
+            baseline is None or attention is None
+            or not 0 <= baseline < attention <= 100
+            or not 0 <= reading.value <= 100
+        ):
+            saw_uncalibrated = True
+            explanations.append(f"MQ-135 observation {reading.id} has no usable 0–100 calibration anchors.")
             continue
         alert_level = _calibration_number(reading.calibration_metadata, "alert_index")
         risk = min(100.0, max(0.0, (reading.value - baseline) / (attention - baseline) * 100.0))
@@ -146,7 +196,7 @@ def evaluate(
     alert: AlertCandidate | None = None
     score: int | None = None
     classification: Classification = "unknown"
-    quality = "missing"
+    quality = "uncalibrated" if saw_uncalibrated else "stale" if saw_stale else "invalid" if saw_invalid else "warming_up" if saw_warming_up else "missing"
 
     if usable:
         quality = "valid"
@@ -164,6 +214,7 @@ def evaluate(
         ]
         if config.score_bands is None:
             explanations.append("Score classification is disabled until score bands are explicitly configured.")
+            quality = "uncalibrated"
         else:
             score = round(100.0 - avg_risk)
             if score >= config.score_bands.clean_min:
@@ -201,7 +252,7 @@ def evaluate(
         explanations.append(f"{ignored} unsupported or non-MQ-135 observation(s) were excluded from this rule.")
     explanations.append("This rule reports sensor indicators only; it does not establish cleanliness or pathogen presence.")
     return Evaluation(
-        algorithm_version=ENGINE_VERSION,
+        algorithm_version=(f"{ENGINE_VERSION}:{config.score_bands.version}" if config.score_bands and config.score_bands.version else ENGINE_VERSION),
         score=score,
         classification=classification,
         quality=quality,

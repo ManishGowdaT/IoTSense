@@ -1,0 +1,11 @@
+{
+  "checked_at": "2026-11-08T14:15:10.056814+00:00",
+  "assigned_worker_lifecycle": true,
+  "other_worker_denied": true,
+  "missing_csrf_denied": true,
+  "concurrent_start_statuses": [
+    200,
+    409
+  ],
+  "persisted_event_count": 3
+}

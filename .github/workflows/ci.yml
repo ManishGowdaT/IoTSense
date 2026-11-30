@@ -1,0 +1,109 @@
+name: IoTSense CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: npm audit --audit-level=high
+        working-directory: frontend
+
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: iotsense
+          POSTGRES_USER: iotsense_test
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U iotsense_test -d iotsense"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://iotsense_test:ci-only-password@localhost:5432/iotsense
+      APP_ENV: test
+      SECURE_COOKIES: "false"
+      PYTHONPATH: .:..
+      IOTSENSE_TEST_REDIS_URL: redis://localhost:6379/15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - run: python -m pip install -e ".[dev]" pip-audit
+        working-directory: backend
+      - run: python -m pytest
+        working-directory: backend
+      - run: ruff check --select F app tests
+        working-directory: backend
+      - run: alembic upgrade head
+        working-directory: backend
+      - run: alembic downgrade 0003_incident_deduplication && alembic upgrade head
+        working-directory: backend
+      - run: pip-audit
+        working-directory: backend
+
+  gateway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r gateway/requirements.txt
+      - run: python -m unittest discover -s gateway/tests -v
+      - run: python -m pip install pip-audit && pip-audit
+      - run: node --test firmware/esp32/tests/*.test.mjs
+
+  firmware-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - run: arduino-cli core update-index
+      - run: arduino-cli core install esp32:esp32@3.3.12
+      - run: arduino-cli lib install "Adafruit BME680 Library@2.0.6"
+      - run: arduino-cli lib install "Adafruit Unified Sensor@1.1.15"
+      - run: arduino-cli lib install "Adafruit BusIO@1.17.4"
+      - name: Compile the sketch in an Arduino-compatible folder
+        run: |
+          mkdir -p "$RUNNER_TEMP/IoTSenseLive"
+          cp firmware/esp32/IoTSenseLive.ino "$RUNNER_TEMP/IoTSenseLive/IoTSenseLive.ino"
+          arduino-cli compile --fqbn esp32:esp32:esp32 "$RUNNER_TEMP/IoTSenseLive"

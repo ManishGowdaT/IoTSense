@@ -1,7 +1,6 @@
 import type { LiveReading } from './serial';
 
-// MVP reference ranges from the user-provided formula. Keep these visible in the UI
-// and tune them against local sensor baselines before treating the score as operational.
+// Prototype ranges only. Validate against room and sensor baselines before use.
 export const HYGIENE_RANGES = {
   mq135Low: 300,
   mq135High: 1800,
@@ -22,7 +21,7 @@ function signals(reading: LiveReading) {
   return {
     gas: normalize(reading.mq135_raw, HYGIENE_RANGES.mq135Low, HYGIENE_RANGES.mq135High),
     voc: reading.gas_resistance_kohm === null
-      ? 0
+      ? null
       : normalize(HYGIENE_RANGES.bmeGasCleanKohm - reading.gas_resistance_kohm, 0,
         HYGIENE_RANGES.bmeGasCleanKohm - HYGIENE_RANGES.bmeGasContaminatedKohm),
     cleaning: normalize(reading.mq3_raw, HYGIENE_RANGES.mq3Low, HYGIENE_RANGES.mq3High),
@@ -30,14 +29,15 @@ function signals(reading: LiveReading) {
 }
 
 export type HygieneResult = {
+  available: boolean;
   gas: number;
-  voc: number;
+  voc: number | null;
   cleaning: number;
-  dirtyIndex: number;
-  rawScore: number;
+  dirtyIndex: number | null;
+  rawScore: number | null;
   cleaningBonus: number;
-  score: number;
-  status: 'Clean' | 'Moderate' | 'Dirty';
+  score: number | null;
+  status: 'Clean' | 'Moderate' | 'Dirty' | 'Unavailable';
   humidityRising: boolean;
   contaminationDecreasing: boolean;
   cleaningDetected: boolean;
@@ -45,32 +45,62 @@ export type HygieneResult = {
   alert: boolean;
 };
 
-export function calculateHygiene(reading: LiveReading, history: LiveReading[]): HygieneResult {
+export function calculateHygiene(reading: LiveReading, history: LiveReading[], now = reading.received_at): HygieneResult {
   const current = signals(reading);
-  const previousReading = [...history].reverse().find((item) => item.received_at < reading.received_at);
+  // Only compare with the immediately preceding sample. A failed BME sample
+  // breaks the trend, so a later sample cannot bridge across that gap.
+  const immediatelyPrevious = [...history].reverse().find((item) => item.received_at < reading.received_at);
+  const previousReading = immediatelyPrevious?.bme680_valid
+    && immediatelyPrevious.device_id === reading.device_id
+    && immediatelyPrevious.boot_id === reading.boot_id
+    && immediatelyPrevious.sequence + 1 === reading.sequence
+    && immediatelyPrevious.uptime_ms < reading.uptime_ms
+    && reading.received_at - immediatelyPrevious.received_at <= 10_000
+    && immediatelyPrevious.gas_resistance_kohm !== null
+    && immediatelyPrevious.humidity_pct !== null
+    ? immediatelyPrevious
+    : undefined;
   const previous = previousReading ? signals(previousReading) : null;
-  const dirtyIndex = 0.5 * current.gas + 0.5 * current.voc;
-  const rawScore = 100 - dirtyIndex * 100;
-  const humidityRising = previousReading !== undefined
-    && reading.humidity_pct - previousReading.humidity_pct >= HYGIENE_RANGES.humidityRisePct;
-  const cleaningDetected = current.cleaning >= HYGIENE_RANGES.cleaningSignalHigh && humidityRising;
-  const cleaningBonus = cleaningDetected ? HYGIENE_RANGES.cleaningBonus : 0;
-  const score = Math.min(100, Math.max(0, Math.round(rawScore + cleaningBonus)));
-  const status = score >= 80 ? 'Clean' : score >= 50 ? 'Moderate' : 'Dirty';
-  const contaminationDecreasing = previous !== null && dirtyIndex < 0.5 * previous.gas + 0.5 * previous.voc - 0.01;
+  const available = now - reading.received_at >= 0 && now - reading.received_at < 10_000
+    && Number.isInteger(reading.mq135_raw) && reading.mq135_raw >= 0 && reading.mq135_raw <= 4095
+    && Number.isInteger(reading.mq3_raw) && reading.mq3_raw >= 0 && reading.mq3_raw <= 4095
+    && Number.isFinite(reading.gas_resistance_kohm) && (reading.gas_resistance_kohm ?? 0) > 0
+    && Number.isFinite(reading.humidity_pct) && (reading.humidity_pct ?? -1) >= 0 && (reading.humidity_pct ?? 101) <= 100
+    && (reading.bme680_valid || reading.bme680_simulated) && current.voc !== null
+    && reading.humidity_pct !== null;
 
-  let cause = 'No strong cause signal; continue monitoring the sensor trend.';
+  const dirtyIndex = available ? 0.5 * current.gas + 0.5 * current.voc! : null;
+  const rawScore = dirtyIndex === null ? null : 100 - dirtyIndex * 100;
+  const humidityRising = available && !reading.bme680_simulated && !previousReading?.bme680_simulated && previousReading !== undefined
+    && reading.humidity_pct !== null
+    && previousReading.humidity_pct !== null
+    // Decimal humidity fields can have tiny binary rounding errors at 0.15.
+    && reading.humidity_pct - previousReading.humidity_pct + 1e-9 >= HYGIENE_RANGES.humidityRisePct;
+  const cleaningDetected = available
+    && current.cleaning >= HYGIENE_RANGES.cleaningSignalHigh
+    && humidityRising;
+  const cleaningBonus = cleaningDetected ? HYGIENE_RANGES.cleaningBonus : 0;
+  const score = rawScore === null ? null : Math.min(100, Math.max(0, Math.round(rawScore + cleaningBonus)));
+  const status = score === null ? 'Unavailable' : score >= 80 ? 'Clean' : score >= 50 ? 'Moderate' : 'Dirty';
+  const contaminationDecreasing = !reading.bme680_simulated && !previousReading?.bme680_simulated && previous?.voc !== null && previous?.voc !== undefined
+    && dirtyIndex !== null && dirtyIndex < 0.5 * previous.gas + 0.5 * previous.voc - 0.01;
+
+  let cause = available
+    ? 'No strong cause signal; continue monitoring the sensor trend.'
+    : 'Score unavailable because valid sensor inputs are missing or stale.';
   if (cleaningDetected && contaminationDecreasing) {
     cause = 'Possible cleaning in progress: MQ-3 signal is high, humidity is rising, and contamination index is decreasing.';
-  } else if (current.gas >= 0.65 && current.cleaning < HYGIENE_RANGES.cleaningSignalHigh) {
+  } else if (available && current.gas >= 0.65 && current.cleaning < HYGIENE_RANGES.cleaningSignalHigh) {
     cause = 'Possible odor/gas response while the cleaning signal is low; check flushing and ventilation.';
-  } else if (previous && current.voc > previous.voc + 0.03 && current.cleaning < HYGIENE_RANGES.cleaningSignalHigh) {
+  } else if (available && previous && current.voc !== null && previous.voc !== null
+    && current.voc > previous.voc + 0.03 && current.cleaning < HYGIENE_RANGES.cleaningSignalHigh) {
     cause = 'VOC response is increasing while the cleaning signal is low; possible cleaning delay.';
   } else if (cleaningDetected) {
     cause = 'Possible cleaning activity detected; wait for the contamination index to decrease to confirm the trend.';
   }
 
   return {
+    available,
     gas: current.gas,
     voc: current.voc,
     cleaning: current.cleaning,
@@ -83,6 +113,7 @@ export function calculateHygiene(reading: LiveReading, history: LiveReading[]): 
     contaminationDecreasing,
     cleaningDetected,
     cause,
-    alert: status === 'Dirty',
+    // Sample BME inputs may produce a demo score band, never an operational alert.
+    alert: status === 'Dirty' && !reading.bme680_simulated,
   };
 }

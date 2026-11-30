@@ -29,6 +29,12 @@ password_hasher = PasswordHash.recommended()
 DUMMY_PASSWORD_HASH = password_hasher.hash("not-a-real-password-used-for-timing")
 _login_attempts: dict[str, list[float]] = {}
 _login_attempts_lock = Lock()
+_redis_rate_limit_client = None
+_redis_increment_script = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return count
+"""
 
 ROLE_VALUES = {"super_admin", "facility_admin", "maintenance_staff", "viewer"}
 
@@ -171,8 +177,24 @@ def _new_session(db: Session, user: User) -> tuple[UserSession, str, str, int]:
 def _check_login_limit(request: Request, email: str) -> None:
     client_ip = request.client.host if request.client else "unknown"
     key = f"{client_ip}:{email}"
-    now = time.monotonic()
     window = settings.login_rate_limit_window_seconds
+    if settings.app_env.casefold() == "production":
+        redis_key = "iotsense:login:" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+        try:
+            client = _shared_rate_limit_client()
+            attempts = int(client.eval(_redis_increment_script, 1, redis_key, window))
+        except Exception:
+            raise _problem(
+                503,
+                "rate_limit_unavailable",
+                "Authentication temporarily unavailable",
+                "The login protection service is unavailable. Try again shortly.",
+            ) from None
+        if attempts > settings.login_rate_limit_attempts:
+            raise _problem(429, "login_rate_limited", "Too many attempts", "Try again later.")
+        return
+
+    now = time.monotonic()
     with _login_attempts_lock:
         for expired_key in [
             current_key
@@ -189,8 +211,36 @@ def _check_login_limit(request: Request, email: str) -> None:
 
 def _clear_login_limit(request: Request, email: str) -> None:
     client_ip = request.client.host if request.client else "unknown"
+    key = f"{client_ip}:{email}"
+    if settings.app_env.casefold() == "production":
+        redis_key = "iotsense:login:" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+        try:
+            _shared_rate_limit_client().delete(redis_key)
+        except Exception:
+            raise _problem(
+                503,
+                "rate_limit_unavailable",
+                "Authentication temporarily unavailable",
+                "The login protection service is unavailable. Try again shortly.",
+            ) from None
+        return
     with _login_attempts_lock:
-        _login_attempts.pop(f"{client_ip}:{email}", None)
+        _login_attempts.pop(key, None)
+
+
+def _shared_rate_limit_client():
+    global _redis_rate_limit_client
+    if _redis_rate_limit_client is None:
+        from redis import Redis
+
+        _redis_rate_limit_client = Redis.from_url(
+            settings.rate_limit_store_url,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+            health_check_interval=30,
+            decode_responses=False,
+        )
+    return _redis_rate_limit_client
 
 
 def get_auth_context(
