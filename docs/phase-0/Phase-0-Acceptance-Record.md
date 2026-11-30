@@ -1,7 +1,7 @@
 # Phase 0 acceptance record — 30 November 2026
 
 **Roadmap:** `docs/audits/IoTSense_Complete_Phase_Wise_Implementation_Plan.md` (the user-supplied 13-phase plan).  
-**Decision:** Software baseline accepted; no product code, firmware, API behavior, schema or deployment was changed in this Phase 0 increment.
+**Decision:** Software baseline documented. Final Phase 0 acceptance remains pending a fresh local PostgreSQL migration/readiness/API smoke. Phase 1 firmware work is recorded separately and does not close that gate.
 
 ## Acceptance evidence
 
@@ -14,7 +14,7 @@
 - **Traceability:** all 22 existing requirements map to phases 0–12 in `source-to-requirement-traceability.md`. Phase deliverables, dependencies, gates, project decisions and current implementation crosswalk are recorded in the project roadmap and `phase-status-crosswalk.md`.
 - **Scoring:** M2 (browser legacy 50/50 MQ-135/BME680 gas proxy plus conditional MQ-3 bonus), server `hygiene-v1` (calibrated MQ-135 rule), and future paper-aligned Phase 5 fusion are distinguished. No score behavior or thresholds changed.
 - **Secrets:** `backend/secrets/phase2-integration.json` is ignored by Git; `git ls-files` found no tracked files under `backend/secrets` or `secrets`.
-- **Hardware record:** current user-confirmed board is ESP32 with BME680 address 0x76/SDA21/SCL22, MQ-135 GPIO34 and MQ-3 GPIO35 through dividers. The repository's paper example has a conflicting pin order and mentions MQ-137 as an option; the connected board facts are preserved. Current USB firmware cadence is 2 seconds; the plan's network target is 10 seconds and remains a deliberate Phase 1/3 contract choice.
+- **Hardware record:** the project roadmap records the board as ESP32 with BME680 address 0x76/SDA21/SCL22, MQ-135 GPIO34 and MQ-3 GPIO35 through dividers, based on the user's hardware description. Actual physical connections and divider safety still require meter/board verification. The repository's paper example has a conflicting pin order and mentions MQ-137 as an option; neither is substituted for the recorded installed setup. USB acquisition is now scheduled every 10 seconds; see `../phase-1/Implementation-Record.md`.
 
 ## Outstanding gates carried forward
 

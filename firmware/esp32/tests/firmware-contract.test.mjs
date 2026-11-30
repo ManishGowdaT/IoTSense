@@ -26,39 +26,52 @@ test('BME configuration reports success only after all requested settings are ac
 test('gas resistance requires both BME status bits and a nonzero resistance', () => {
   assert.match(firmware, /BME680_GAS_VALID_MASK\s*=\s*0x20/);
   assert.match(firmware, /BME680_HEATER_STABLE_MASK\s*=\s*0x10/);
-  assert.match(firmware, /gasValid\s*=\s*environmentValid && heaterStable && gasMeasurementValid\s*&& bme\.gas_resistance > 0/);
+  assert.match(firmware, /pendingBme\.gasValid\s*=\s*pendingBme\.environmentValid && pendingBme\.heaterStable && gasStatusValid/);
+  assert.match(firmware, /pendingBme\.gasResistanceOhm > 0/);
 });
 
-test('MQ channels are sampled before BME work and are included unchanged in telemetry', () => {
-  const sampleBody = firmware.match(/void printSample\(\) \{([\s\S]*?)\n\}/)?.[1];
+test('MQ raw counts are retained and BME conversion is asynchronously serviced', () => {
+  const sampleBody = firmware.match(/void beginSample\(\) \{([\s\S]*?)\n\}/)?.[1];
   assert.ok(sampleBody);
-  assert.ok(sampleBody.indexOf('readMqSensor(Config::MQ135_PIN)') < sampleBody.indexOf('printBmeReading('));
-  assert.ok(sampleBody.indexOf('readMqSensor(Config::MQ3_PIN)') < sampleBody.indexOf('printBmeReading('));
+  assert.ok(sampleBody.indexOf('readMqSensor(Config::MQ135_PIN)') < sampleBody.indexOf('bme.beginReading()'));
+  assert.ok(sampleBody.indexOf('readMqSensor(Config::MQ3_PIN)') < sampleBody.indexOf('bme.beginReading()'));
   assert.ok(firmware.includes('mq135_raw') && firmware.includes('mq3_raw'));
-  assert.ok(firmware.includes('mq135.raw, mq3.raw'));
+  assert.ok(firmware.includes('mq135.raw, mqQuality(mq135), mq3.raw, mqQuality(mq3)'));
+  assert.ok(firmware.includes('bme.endReading()'));
+  assert.ok(firmware.includes('millis() - bmeConversionDeadline'));
 });
 
 test('retry schedule is finite and telemetry includes boot identity and quality flags', () => {
   assert.match(firmware, /BME_MAX_INIT_ATTEMPTS\s*=\s*3/);
   assert.match(firmware, /BME_RETRY_INTERVAL_MS\s*=\s*10000/);
-  assert.match(firmware, /bmeInitAttempts < Config::BME_MAX_INIT_ATTEMPTS/);
+  assert.match(firmware, /if \(bmeInitAttempts >= Config::BME_MAX_INIT_ATTEMPTS\) bmeInitAttempts = 0/);
   assert.ok(firmware.includes('boot_id'));
   assert.ok(firmware.includes('bme680_gas_valid'));
   assert.ok(firmware.includes('bme680_heater_stable'));
   assert.ok(firmware.includes('bme680_field_status'));
 });
 
-test('gas status uses field gas byte and offline samples preserve retry scheduling',()=>{
+test('gas status uses field gas byte and missing BME samples preserve retry scheduling',()=>{
   assert.match(firmware,/BME680_FIELD0_REGISTER\s*=\s*0x2B/);
-  const offline=firmware.match(/if \(!bmeDetected\) \{([\s\S]*?)\n  \}/)[1];
-  assert.ok(!offline.includes('nextBmeRetryAt =')); assert.ok(!offline.includes('bmeInitAttempts ='));
+ const offline=firmware.match(/if \(!bmeDetected\) \{([\s\S]*?)\n  \}/)[1];
+ assert.ok(offline.includes('environmentQuality = pendingBme.gasQuality = "missing"'));
+ assert.ok(firmware.includes('bmeRetryScheduled = true'));
 });
 test('environment quality and calibrated ADC averages are separate from exact raw samples',()=>{
-  assert.ok(firmware.includes('if (bmeEnvironmentValid)'));
-  assert.ok(firmware.includes('if (gasValid) Serial.printf'));
+ assert.ok(firmware.includes('if (env.environmentValid)'));
+ assert.ok(firmware.includes('if (env.gasValid) Serial.printf'));
   assert.ok(firmware.includes('analogReadMilliVolts(pin)'));
   assert.ok(firmware.includes('reading.raw = analogRead(pin)'));
   assert.ok(firmware.includes('reading.averageRaw ='));
   assert.ok(firmware.includes('verifyBmeConfiguration()'));
-  assert.ok(firmware.includes('measurementIndex != lastBmeMeasurementIndex'));
+ assert.match(firmware, /SAMPLE_INTERVAL_MS\s*=\s*10000/);
+});
+
+test('telemetry exposes identities, version, unsynchronized clock, unit-tagged values and channel quality', () => {
+ for (const marker of ['firmware_version', 'clock_status', 'sensor_ids', 'Pa', 'ohm', 'quality'])
+    assert.ok(firmware.includes(marker), `Missing telemetry field ${marker}`);
+  assert.ok(firmware.includes('pressure_pa'));
+  assert.ok(firmware.includes('gas_resistance_ohm'));
+ assert.ok(firmware.includes('uncalibrated'));
+  assert.ok(firmware.includes('bme680_simulated'));
 });

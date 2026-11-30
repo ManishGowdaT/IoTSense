@@ -30,6 +30,12 @@ test('failed BME input leaves hygiene score unavailable', () => {
   assert.equal(result.status, 'Unavailable');
 });
 
+test('valid but uncalibrated physical MQ/BME values cannot create a live score or alert',()=>{
+ const physical=reading({bme680_simulated:false,bme680_valid:true,bme680_environment_valid:true,mq135_calibration_status:'uncalibrated',mq3_calibration_status:'uncalibrated',received_at:10000});
+ const result=hygiene.calculateHygiene(physical,[],20000);
+ assert.equal(result.available,false); assert.equal(result.score,null); assert.equal(result.alert,false);
+});
+
 test('new boot cannot create a cleaning trend even when uptime increases',()=>{
   const previous=reading({boot_id:'A',bme680_valid:true,bme680_simulated:false,sequence:0,uptime_ms:1000,received_at:8000,humidity_pct:60});
   const current=reading({boot_id:'B',bme680_valid:true,bme680_simulated:false,sequence:1,uptime_ms:2000,humidity_pct:61});
@@ -40,6 +46,6 @@ test('invalid gap breaks trends and stale current evidence cannot alert',()=>{
   const invalid=reading({sequence:1,received_at:8000,bme680_valid:false,bme680_simulated:false});
   const current=reading({bme680_valid:true,bme680_simulated:false,sequence:2,humidity_pct:61,mq135_raw:1800,gas_resistance_kohm:10});
   assert.equal(hygiene.calculateHygiene(current,[previous,invalid]).cleaningDetected,false);
-  const stale=hygiene.calculateHygiene(current,[],20000);
+  const stale=hygiene.calculateHygiene(current,[],40000);
   assert.equal(stale.available,false); assert.equal(stale.alert,false);
 });

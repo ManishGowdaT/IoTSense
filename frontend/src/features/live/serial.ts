@@ -1,4 +1,16 @@
 export type LiveReading = {
+  clock_status?: 'synchronized' | 'unsynchronized' | 'unknown';
+  firmware_version?: string;
+  mq3_quality?: ChannelQuality;
+  mq135_quality?: ChannelQuality;
+  mq3_calibration_status?: string;
+  mq135_calibration_status?: string;
+  temperature_quality?: ChannelQuality;
+  humidity_quality?: ChannelQuality;
+  pressure_quality?: ChannelQuality;
+  gas_resistance_quality?: ChannelQuality;
+  pressure_pa?: number | null;
+  gas_resistance_ohm?: number | null;
   bme680_environment_source?: SensorSource;
   bme680_gas_source?: SensorSource;
   bme680_heater_enabled?: boolean;
@@ -37,7 +49,8 @@ export type LiveReading = {
   received_at: number;
 };
 
-export type SensorSource = 'measured' | 'simulated' | 'missing' | 'invalid' | 'stale';
+export type ChannelQuality = 'valid' | 'warming_up' | 'missing' | 'invalid' | 'stale' | 'uncalibrated';
+export type SensorSource = ChannelQuality | 'measured' | 'simulated';
 export type DeviceRecordCursor = { device: string; sequence: number; uptime: number; boot?: string };
 export function isNewSession(previous: DeviceRecordCursor, next: Pick<LiveReading, 'device_id' | 'sequence' | 'uptime_ms' | 'boot_id'>) {
   return previous.device !== next.device_id || (previous.boot !== undefined && next.boot_id !== undefined
@@ -47,16 +60,21 @@ export function shouldAcceptRecord(previous: DeviceRecordCursor | null, next: Pi
   return !previous || isNewSession(previous, next) || next.sequence > previous.sequence;
 }
 
-export function sensorSource(reading: LiveReading | null, sensor: 'mq3' | 'mq135' | 'bme680' | 'environment', now = Date.now()): SensorSource {
+export function sensorSource(reading: LiveReading | null, sensor: 'mq3' | 'mq135' | 'bme680' | 'environment' | 'temperature' | 'humidity' | 'pressure', now = Date.now()): SensorSource {
   if (!reading) return 'missing';
-  if (now - reading.received_at >= 10_000) return 'stale';
-  if (sensor === 'bme680' || sensor === 'environment') {
+  if (now - reading.received_at >= 30_000) return 'stale';
+  if (sensor === 'bme680' || sensor === 'environment' || sensor === 'temperature' || sensor === 'humidity' || sensor === 'pressure') {
     if (reading.bme680_simulated) return 'simulated';
+    const quality = sensor === 'bme680' ? reading.gas_resistance_quality
+      : sensor === 'humidity' ? reading.humidity_quality : sensor === 'pressure' ? reading.pressure_quality : reading.temperature_quality;
+    if (quality && quality !== 'valid') return quality;
     if (sensor === 'environment' && reading.bme680_environment_source) return reading.bme680_environment_source;
     if (sensor === 'bme680' && reading.bme680_gas_source) return reading.bme680_gas_source;
     return (sensor === 'environment' ? reading.bme680_environment_valid ?? reading.bme680_valid : reading.bme680_valid) ? 'measured' : 'invalid';
   }
   const raw = sensor === 'mq3' ? reading.mq3_raw : reading.mq135_raw;
+  const quality = sensor === 'mq3' ? reading.mq3_quality : reading.mq135_quality;
+  if (quality && quality !== 'valid') return quality;
   return Number.isInteger(raw) && raw >= 0 && raw <= 4095 ? 'measured' : 'invalid';
 }
 
@@ -78,27 +96,55 @@ const inRange = (value: unknown, low: number, high: number): value is number => 
 export function parseTelemetry(value: unknown): Omit<LiveReading, 'received_at'> | null {
   if (!value || typeof value !== 'object') return null;
   const data = value as Record<string, unknown>;
+  const sensors = (data.sensors && typeof data.sensors === 'object' ? data.sensors : {}) as Record<string, any>;
+  const quality = (data.quality && typeof data.quality === 'object' ? data.quality : {}) as Record<string, unknown>;
+  const mq3Sensor = (sensors.mq3 && typeof sensors.mq3 === 'object' ? sensors.mq3 : {}) as Record<string, unknown>;
+  const mq135Sensor = (sensors.mq135 && typeof sensors.mq135 === 'object' ? sensors.mq135 : {}) as Record<string, unknown>;
+  const bmeSensor = (sensors.bme680 && typeof sensors.bme680 === 'object' ? sensors.bme680 : {}) as Record<string, any>;
+  const channelQuality = (key: string, nested: unknown): ChannelQuality | undefined => {
+    const candidate = typeof nested === 'string' ? nested : quality[key];
+    return ['valid', 'warming_up', 'missing', 'invalid', 'stale', 'uncalibrated'].includes(String(candidate))
+      ? candidate as ChannelQuality : undefined;
+  };
   if (data.type !== 'telemetry' || data.schema_version !== 1) return null;
   if (!inRange(data.sequence, 0, Number.MAX_SAFE_INTEGER) || !inRange(data.uptime_ms, 0, Number.MAX_SAFE_INTEGER)) return null;
   if (!Number.isInteger(data.sequence) || !Number.isInteger(data.uptime_ms)) return null;
   if (typeof data.device_id !== 'string' || data.device_id.length < 1 || data.device_id.length > 64) return null;
-  if (!inRange(data.mq3_raw, 0, 4095) || !inRange(data.mq135_raw, 0, 4095)) return null;
-  if (!Number.isInteger(data.mq3_raw) || !Number.isInteger(data.mq135_raw)) return null;
+  const mq3Value = data.mq3_raw ?? mq3Sensor.raw_adc;
+  const mq135Value = data.mq135_raw ?? mq135Sensor.raw_adc;
+  if (!inRange(mq3Value, 0, 4095) || !inRange(mq135Value, 0, 4095)) return null;
+  if (!Number.isInteger(mq3Value) || !Number.isInteger(mq135Value)) return null;
 
-  const mq3Raw = data.mq3_raw;
-  const mq135Raw = data.mq135_raw;
+  const mq3Raw = mq3Value;
+  const mq135Raw = mq135Value;
   const mq3Pin = finite(data.mq3_pin_voltage_v) ? data.mq3_pin_voltage_v : (mq3Raw / 4095) * 3.3;
   const mq135Pin = finite(data.mq135_pin_voltage_v) ? data.mq135_pin_voltage_v : (mq135Raw / 4095) * 3.3;
   if (!inRange(mq3Pin, 0, 3.3) || !inRange(mq135Pin, 0, 3.3)) return null;
 
   if (data.boot_id !== undefined && (typeof data.boot_id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(data.boot_id))) return null;
   const simulated = data.bme680_simulated === true;
-  const environmentValid = !simulated && (data.bme680_environment_valid === true || data.bme680_valid === true)
-    && inRange(data.temperature_c, -40, 85) && inRange(data.humidity_pct, 0, 100)
-    && inRange(data.pressure_hpa, 300, 1200);
-  const bmeValid = environmentValid && data.bme680_valid === true
+  const temperature = data.temperature_c ?? bmeSensor.temperature?.value;
+  const humidity = data.humidity_pct ?? bmeSensor.humidity?.value;
+  const pressurePaValue = data.pressure_pa ?? bmeSensor.pressure?.value;
+  const pressureHpaValue = data.pressure_hpa ?? (finite(pressurePaValue) ? pressurePaValue / 100 : undefined);
+  const gasOhmValue = data.gas_resistance_ohm ?? bmeSensor.gas_resistance?.value;
+  const gasKohmValue = data.gas_resistance_kohm ?? (finite(gasOhmValue) ? gasOhmValue / 1000 : undefined);
+  const bmeUnitsValid = (!bmeSensor.temperature || bmeSensor.temperature.unit === 'Cel')
+    && (!bmeSensor.humidity || bmeSensor.humidity.unit === '%')
+    && (!bmeSensor.pressure || bmeSensor.pressure.unit === 'Pa')
+    && (!bmeSensor.gas_resistance || bmeSensor.gas_resistance.unit === 'ohm');
+  const tempQuality = channelQuality('temperature', bmeSensor.temperature?.quality);
+  const humidityQuality = channelQuality('humidity', bmeSensor.humidity?.quality);
+  const pressureQuality = channelQuality('pressure', bmeSensor.pressure?.quality);
+  const gasQuality = channelQuality('gas_resistance', bmeSensor.gas_resistance?.quality);
+  const environmentValid = !simulated && (data.bme680_environment_valid === true || (tempQuality === 'valid' && humidityQuality === 'valid' && pressureQuality === 'valid') || data.bme680_valid === true)
+    && inRange(temperature, -40, 85) && inRange(humidity, 0, 100)
+    && inRange(pressureHpaValue, 300, 1200)
+    && bmeUnitsValid && ![tempQuality, humidityQuality, pressureQuality].some((state) => state && state !== 'valid');
+  const bmeValid = environmentValid && (data.bme680_valid === true || gasQuality === 'valid')
     && data.bme680_heater_enabled !== false && data.bme680_gas_valid !== false && data.bme680_heater_stable !== false
-    && inRange(data.gas_resistance_kohm, Number.MIN_VALUE, 100_000);
+    && bmeUnitsValid && (!gasQuality || gasQuality === 'valid')
+    && inRange(gasKohmValue, Number.MIN_VALUE, 100_000);
   const mq3Index = finite(data.mq3_relative_index) ? data.mq3_relative_index : (mq3Raw / 4095) * 100;
   const mq135Index = finite(data.mq135_relative_index) ? data.mq135_relative_index : (mq135Raw / 4095) * 100;
   const combined = finite(data.combined_gas_index) ? data.combined_gas_index : (mq3Index + mq135Index) / 2;
@@ -107,6 +153,18 @@ export function parseTelemetry(value: unknown): Omit<LiveReading, 'received_at'>
   if (!['GOOD', 'NORMAL', 'POOR', 'CRITICAL'].includes(String(gasStatus))) return null;
 
   return {
+    clock_status: data.clock_status === 'synchronized' || data.clock_status === 'unsynchronized' ? data.clock_status : 'unknown',
+    firmware_version: typeof data.firmware_version === 'string' ? data.firmware_version.slice(0, 32) : undefined,
+    mq3_quality: channelQuality('mq3', mq3Sensor.quality ?? data.mq3_quality) ?? (mq3Raw > 0 && mq3Raw < 4095 ? 'valid' : 'invalid'),
+    mq135_quality: channelQuality('mq135', mq135Sensor.quality ?? data.mq135_quality) ?? (mq135Raw > 0 && mq135Raw < 4095 ? 'valid' : 'invalid'),
+    mq3_calibration_status: typeof mq3Sensor.calibration === 'string' ? mq3Sensor.calibration : typeof data.mq3_calibration_status === 'string' ? data.mq3_calibration_status : undefined,
+    mq135_calibration_status: typeof mq135Sensor.calibration === 'string' ? mq135Sensor.calibration : typeof data.mq135_calibration_status === 'string' ? data.mq135_calibration_status : undefined,
+    temperature_quality: environmentValid ? tempQuality ?? 'valid' : tempQuality === 'missing' ? 'missing' : 'invalid',
+    humidity_quality: environmentValid ? humidityQuality ?? 'valid' : humidityQuality === 'missing' ? 'missing' : 'invalid',
+    pressure_quality: environmentValid ? pressureQuality ?? 'valid' : pressureQuality === 'missing' ? 'missing' : 'invalid',
+    gas_resistance_quality: bmeValid ? 'valid' : gasQuality === 'missing' || gasQuality === 'warming_up' || gasQuality === 'uncalibrated' ? gasQuality : data.bme680_gas_valid === false || data.bme680_valid === false ? 'invalid' : 'missing',
+    pressure_pa: environmentValid ? (finite(pressurePaValue) ? pressurePaValue : (pressureHpaValue as number) * 100) : null,
+    gas_resistance_ohm: bmeValid ? (finite(gasOhmValue) ? gasOhmValue : (gasKohmValue as number) * 1000) : null,
     boot_id: data.boot_id as string | undefined,
     bme680_environment_source: environmentValid ? 'measured' : data.bme680_environment_valid === undefined && data.bme680_valid === undefined && data.temperature_c == null ? 'missing' : 'invalid',
     bme680_gas_source: bmeValid ? 'measured' : data.bme680_gas_valid === undefined && data.bme680_valid === undefined && data.gas_resistance_kohm == null ? 'missing' : 'invalid',
@@ -132,10 +190,10 @@ export function parseTelemetry(value: unknown): Omit<LiveReading, 'received_at'>
     mq135_relative_index: mq135Index,
     combined_gas_index: combined,
     gas_status: gasStatus as LiveReading['gas_status'],
-    temperature_c: environmentValid ? data.temperature_c as number : null,
-    humidity_pct: environmentValid ? data.humidity_pct as number : null,
-    pressure_hpa: environmentValid ? data.pressure_hpa as number : null,
-    gas_resistance_kohm: bmeValid ? data.gas_resistance_kohm as number : null,
+    temperature_c: environmentValid ? temperature as number : null,
+    humidity_pct: environmentValid ? humidity as number : null,
+    pressure_hpa: environmentValid ? pressureHpaValue as number : null,
+    gas_resistance_kohm: bmeValid ? gasKohmValue as number : null,
     bme680_valid: bmeValid,
     bme680_simulated: data.bme680_simulated === true,
   };
@@ -212,7 +270,10 @@ export const BME680_DEMO_INPUTS = {
 export function withBmeSample(reading: LiveReading, enabled = false): LiveReading {
   if (!enabled || reading.bme680_valid) return reading;
   // Fixed demo-only inputs; MQ measurements are copied without alteration.
-  return { ...reading, ...BME680_DEMO_INPUTS, bme680_simulated: true, bme680_valid: false, bme680_environment_valid: false };
+  return { ...reading, ...BME680_DEMO_INPUTS, pressure_pa: BME680_DEMO_INPUTS.pressure_hpa * 100,
+    gas_resistance_ohm: BME680_DEMO_INPUTS.gas_resistance_kohm * 1000,
+    temperature_quality: 'valid', humidity_quality: 'valid', pressure_quality: 'valid', gas_resistance_quality: 'valid',
+    bme680_simulated: true, bme680_valid: false, bme680_environment_valid: false };
 }
 
 export function parseSensorRecord(value: Record<string, unknown>, sequence: number, uptime: number) {
@@ -243,7 +304,6 @@ export async function connectSerial(
   onStatus: (message: string) => void,
   onConnected?: () => void,
   onLines?: (lines: string[]) => void,
-  options: { simulateBme?: boolean } = {},
 ) {
   if (!navigator.serial) throw new Error('Web Serial is unavailable. Open the site in Chrome or Edge on localhost/HTTPS.');
   onStatus('Choose the ESP32 serial portâ€¦');
@@ -266,7 +326,7 @@ export async function connectSerial(
 
   const deliver = (parsed: Omit<LiveReading, 'received_at'>) => {
     receivedReading = true;
-    onReading(withBmeSample({ ...parsed, received_at: Date.now() }, options.simulateBme === true));
+    onReading({ ...parsed, received_at: Date.now() });
     onStatus('ESP32 connected Â· receiving MQ readings');
   };
   const processor = createSerialProcessor(deliver, onStatus, onLines);
@@ -348,10 +408,10 @@ export function createSerialProcessor(onRecord: (record: Omit<LiveReading, 'rece
       canonical = true; monitor.reset();
       try {
         const value = JSON.parse(input);
-        if (value?.type === 'startup_error') { onStatus(`ESP32 startup error · ${String(value.code)}`); return; }
+        if (value?.type === 'startup_error') { onStatus(`ESP32 startup error ï¿½ ${String(value.code)}`); return; }
         const parsed = parseSensorRecord(value, sequence++, Date.now() - started);
-        if (parsed) accept(parsed); else onStatus('Connected · ignored an invalid telemetry record');
-      } catch { onStatus('Connected · ignored malformed telemetry record'); }
+        if (parsed) accept(parsed); else onStatus('Connected ï¿½ ignored an invalid telemetry record');
+      } catch { onStatus('Connected ï¿½ ignored malformed telemetry record'); }
     } else if (!canonical) {
       const sample = monitor.push(input);
       if (sample) accept(sample);
@@ -365,7 +425,7 @@ export function createSerialProcessor(onRecord: (record: Omit<LiveReading, 'rece
           line = ''; discarding = false;
         } else if (!discarding) {
           line += character;
-          if (line.length > 16384) { line = ''; discarding = true; monitor.reset(); onStatus('Serial input reset · oversized record discarded'); }
+          if (line.length > 16384) { line = ''; discarding = true; monitor.reset(); onStatus('Serial input reset ï¿½ oversized record discarded'); }
         }
       }
     },

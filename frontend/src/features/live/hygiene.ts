@@ -55,13 +55,28 @@ export function calculateHygiene(reading: LiveReading, history: LiveReading[], n
     && immediatelyPrevious.boot_id === reading.boot_id
     && immediatelyPrevious.sequence + 1 === reading.sequence
     && immediatelyPrevious.uptime_ms < reading.uptime_ms
-    && reading.received_at - immediatelyPrevious.received_at <= 10_000
+    && reading.received_at - immediatelyPrevious.received_at <= 30_000
     && immediatelyPrevious.gas_resistance_kohm !== null
     && immediatelyPrevious.humidity_pct !== null
     ? immediatelyPrevious
     : undefined;
   const previous = previousReading ? signals(previousReading) : null;
-  const available = now - reading.received_at >= 0 && now - reading.received_at < 10_000
+  const physicalCalibrated = reading.mq135_calibration_status === 'calibrated'
+    && reading.mq3_calibration_status === 'calibrated';
+  const channelsValid = reading.mq135_quality !== 'invalid' && reading.mq135_quality !== 'missing'
+    && reading.mq135_quality !== 'stale' && reading.mq135_quality !== 'warming_up'
+    && reading.mq3_quality !== 'invalid' && reading.mq3_quality !== 'missing'
+    && reading.mq3_quality !== 'stale' && reading.mq3_quality !== 'warming_up'
+    && reading.temperature_quality !== 'invalid' && reading.temperature_quality !== 'missing'
+    && reading.temperature_quality !== 'stale' && reading.temperature_quality !== 'warming_up'
+    && reading.humidity_quality !== 'invalid' && reading.humidity_quality !== 'missing'
+    && reading.humidity_quality !== 'stale' && reading.humidity_quality !== 'warming_up'
+    && reading.pressure_quality !== 'invalid' && reading.pressure_quality !== 'missing'
+    && reading.pressure_quality !== 'stale' && reading.pressure_quality !== 'warming_up'
+    && reading.gas_resistance_quality !== 'invalid' && reading.gas_resistance_quality !== 'missing'
+    && reading.gas_resistance_quality !== 'stale' && reading.gas_resistance_quality !== 'warming_up';
+  const available = now - reading.received_at >= 0 && now - reading.received_at < 30_000
+    && channelsValid && (reading.bme680_simulated || physicalCalibrated)
     && Number.isInteger(reading.mq135_raw) && reading.mq135_raw >= 0 && reading.mq135_raw <= 4095
     && Number.isInteger(reading.mq3_raw) && reading.mq3_raw >= 0 && reading.mq3_raw <= 4095
     && Number.isFinite(reading.gas_resistance_kohm) && (reading.gas_resistance_kohm ?? 0) > 0
@@ -87,7 +102,9 @@ export function calculateHygiene(reading: LiveReading, history: LiveReading[], n
 
   let cause = available
     ? 'No strong cause signal; continue monitoring the sensor trend.'
-    : 'Score unavailable because valid sensor inputs are missing or stale.';
+    : reading.bme680_simulated ? 'Demo estimate unavailable because required sample inputs are incomplete or stale.'
+      : !physicalCalibrated ? 'Score unavailable: physical MQ channels are uncalibrated; raw readings remain available.'
+        : 'Score unavailable because required physical sensor inputs are missing, invalid, warming up or stale.';
   if (cleaningDetected && contaminationDecreasing) {
     cause = 'Possible cleaning in progress: MQ-3 signal is high, humidity is rising, and contamination index is decreasing.';
   } else if (available && current.gas >= 0.65 && current.cleaning < HYGIENE_RANGES.cleaningSignalHigh) {

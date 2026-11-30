@@ -10,7 +10,8 @@
 
 namespace Config {
 constexpr uint32_t SERIAL_BAUD = 115200;
-constexpr uint32_t SAMPLE_INTERVAL_MS = 2000;
+constexpr uint32_t SAMPLE_INTERVAL_MS = 10000;
+constexpr char FIRMWARE_VERSION[] = "1.1.0";
 constexpr uint32_t BME_RETRY_INTERVAL_MS = 10000;
 constexpr uint8_t BME_MAX_INIT_ATTEMPTS = 3;
 
@@ -39,12 +40,11 @@ bool bmeDetected = false;
 uint32_t lastSampleAt = 0;
 uint32_t sequenceNumber = 0;
 char bootId[33] = {};
-uint8_t lastBmeMeasurementIndex = 0;
-bool haveBmeMeasurementIndex = false;
 bool bmeEnvironmentValid = false;
 uint32_t nextBmeRetryAt = 0;
 uint8_t bmeInitAttempts = 0;
 bool bmeRetryScheduled = false;
+uint32_t bmeConversionDeadline = 0;
 
 struct MqReading {
   int raw;
@@ -55,6 +55,9 @@ struct MqReading {
   float averageRaw;
   float averageMv;
 };
+
+MqReading pendingMq135{};
+MqReading pendingMq3{};
 
 MqReading readMqSensor(uint8_t pin) {
   MqReading reading{};
@@ -153,7 +156,6 @@ bool attemptBmeInitialization() {
   if (bmeDetected) {
     Serial.println("BME680 initialization/configuration: SUCCESS (0x76). ");
     bmeInitAttempts = 0;
-    haveBmeMeasurementIndex = false;
     bmeRetryScheduled = false;
     return true;
   }
@@ -163,168 +165,122 @@ bool attemptBmeInitialization() {
   return false;
 }
 
-bool printBmeReading(float& temperature, float& humidity, float& pressureHpa,
-                     float& gasResistanceKOhms, bool& gasValid, bool& heaterStable,
-                     uint8_t& fieldStatus) {
-  bmeEnvironmentValid = false;
-  Serial.println("BME680:");
+struct BmeReading {
+  float temperatureC = NAN;
+  float humidityPct = NAN;
+  uint32_t pressurePa = 0;
+  uint32_t gasResistanceOhm = 0;
+  bool environmentValid = false;
+  bool gasValid = false;
+  bool heaterStable = false;
+  uint8_t fieldStatus = 0;
+  const char* environmentQuality = "missing";
+  const char* gasQuality = "missing";
+};
+BmeReading pendingBme{};
+bool samplePending = false;
+uint32_t bmeConversionDeadline = 0;
+
+const char* mqQuality(const MqReading& reading) {
+  return reading.raw > 0 && reading.raw < 4095 ? "valid" : "invalid";
+}
+
+void emitTelemetry() {
+  const MqReading& mq135 = pendingMq135;
+  const MqReading& mq3 = pendingMq3;
+  const BmeReading& env = pendingBme;
+  const float combined = (mq135.relativeIndex + mq3.relativeIndex) / 2.0f;
+  Serial.print("{\"type\":\"telemetry\",\"schema_version\":1,\"device_id\":\"ESP32-WASH-001\"");
+  Serial.printf(",\"boot_id\":\"%s\",\"sequence\":%lu,\"uptime_ms\":%lu,\"firmware_version\":\"%s\",\"clock_status\":\"unsynchronized\"",
+                bootId, static_cast<unsigned long>(sequenceNumber++), static_cast<unsigned long>(millis()), Config::FIRMWARE_VERSION);
+  Serial.print(",\"sensor_ids\":{\"mq135\":\"MQ-135\",\"mq3\":\"MQ-3\",\"bme680\":\"BME680\"}");
+  Serial.printf(",\"mq135_raw\":%d,\"mq3_raw\":%d,\"mq135_quality\":\"%s\",\"mq3_quality\":\"%s\"",
+    mq135.raw, mq3.raw, mqQuality(mq135), mqQuality(mq3));
+  Serial.printf(",\"mq135_pin_voltage_v\":%.3f,\"mq3_pin_voltage_v\":%.3f,\"mq135_sensor_voltage_v\":%.3f,\"mq3_sensor_voltage_v\":%.3f",
+    mq135.adcVoltage, mq3.adcVoltage, mq135.sensorVoltage, mq3.sensorVoltage);
+  Serial.printf(",\"mq135_relative_index\":%.2f,\"mq3_relative_index\":%.2f,\"mq135_calibration_status\":\"uncalibrated\",\"mq3_calibration_status\":\"uncalibrated\"",
+    mq135.relativeIndex, mq3.relativeIndex);
+  Serial.printf(",\"combined_gas_index\":%.2f,\"gas_status\":\"%s\"", combined, gasStatusFor(combined));
+  Serial.printf(",\"bme680_valid\":%s,\"bme680_environment_valid\":%s,\"bme680_gas_valid\":%s,\"bme680_heater_stable\":%s,\"bme680_field_status\":%u",
+    env.gasValid ? "true" : "false", env.environmentValid ? "true" : "false", env.gasValid ? "true" : "false", env.heaterStable ? "true" : "false", env.fieldStatus);
+  if (env.environmentValid) {
+    Serial.printf(",\"temperature_c\":%.2f,\"humidity_pct\":%.2f,\"pressure_pa\":%lu,\"pressure_hpa\":%.2f",
+      env.temperatureC, env.humidityPct, static_cast<unsigned long>(env.pressurePa), env.pressurePa / 100.0f);
+  } else Serial.print(",\"temperature_c\":null,\"humidity_pct\":null,\"pressure_pa\":null,\"pressure_hpa\":null");
+  if (env.gasValid) Serial.printf(",\"gas_resistance_ohm\":%lu,\"gas_resistance_kohm\":%.3f",
+    static_cast<unsigned long>(env.gasResistanceOhm), env.gasResistanceOhm / 1000.0f);
+  else Serial.print(",\"gas_resistance_ohm\":null,\"gas_resistance_kohm\":null");
+  Serial.printf(",\"mq135_adc_mv\":%lu,\"mq3_adc_mv\":%lu,\"mq135_average_raw\":%.2f,\"mq3_average_raw\":%.2f,\"mq135_average_mv\":%.2f,\"mq3_average_mv\":%.2f",
+    static_cast<unsigned long>(mq135.calibratedMv), static_cast<unsigned long>(mq3.calibratedMv), mq135.averageRaw, mq3.averageRaw, mq135.averageMv, mq3.averageMv);
+  Serial.printf(",\"bme680_heater_enabled\":%s,\"bme680_heater_temperature_c\":%u,\"bme680_heater_duration_ms\":%u,\"bme680_recovery_reason\":\"%s\",\"bme680_simulated\":false",
+    bmeHeaterEnabled ? "true" : "false", bmeHeaterEnabled ? 300 : 0, bmeHeaterEnabled ? 100 : 0, bmeRecoveryReason);
+  Serial.printf(",\"quality\":{\"mq135\":\"%s\",\"mq3\":\"%s\",\"temperature\":\"%s\",\"humidity\":\"%s\",\"pressure\":\"%s\",\"gas_resistance\":\"%s\"}",
+    mqQuality(mq135), mqQuality(mq3), env.environmentQuality, env.environmentQuality, env.environmentQuality, env.gasQuality);
+  Serial.printf(",\"sensors\":{\"mq135\":{\"id\":\"MQ-135\",\"gpio\":34,\"raw_adc\":%d,\"raw_unit\":\"count\",\"quality\":\"%s\",\"calibration\":\"uncalibrated\"},\"mq3\":{\"id\":\"MQ-3\",\"gpio\":35,\"raw_adc\":%d,\"raw_unit\":\"count\",\"quality\":\"%s\",\"calibration\":\"uncalibrated\"},\"bme680\":{\"id\":\"BME680\",\"i2c_address\":\"0x76\",\"temperature\":{\"value\":",
+    mq135.raw, mqQuality(mq135), mq3.raw, mqQuality(mq3));
+  if (env.environmentValid) Serial.printf("%.2f,\"unit\":\"Cel\",\"quality\":\"%s\"},\"humidity\":{\"value\":%.2f,\"unit\":\"%%\",\"quality\":\"%s\"},\"pressure\":{\"value\":%lu,\"unit\":\"Pa\",\"quality\":\"%s\"},",
+    env.temperatureC, env.environmentQuality, env.humidityPct, env.environmentQuality, static_cast<unsigned long>(env.pressurePa), env.environmentQuality);
+  else Serial.printf("null,\"unit\":\"Cel\",\"quality\":\"%s\"},\"humidity\":{\"value\":null,\"unit\":\"%%\",\"quality\":\"%s\"},\"pressure\":{\"value\":null,\"unit\":\"Pa\",\"quality\":\"%s\"},",
+    env.environmentQuality, env.environmentQuality, env.environmentQuality);
+  if (env.gasValid) Serial.printf("\"gas_resistance\":{\"value\":%lu,\"unit\":\"ohm\",\"quality\":\"valid\"}}}\n",
+    static_cast<unsigned long>(env.gasResistanceOhm));
+  else Serial.printf("\"gas_resistance\":{\"value\":null,\"unit\":\"ohm\",\"quality\":\"%s\"}}}\n", env.gasQuality);
+}
+
+void beginSample() {
+  pendingMq135 = readMqSensor(Config::MQ135_PIN); // Preserve exact single raw conversion.
+  pendingMq3 = readMqSensor(Config::MQ3_PIN);
+  pendingBme = BmeReading{};
   if (!bmeDetected) {
-    Serial.println("  BME680 unavailable; MQ sensors remain active.");
-    return false;  // Preserve the pending retry deadline and attempt count.
+    pendingBme.environmentQuality = pendingBme.gasQuality = "missing";
+    emitTelemetry();
+    return;
   }
-  const uint32_t conversionStarted = millis();
-  if (!bme.performReading()) {
-    Serial.println("  ERROR: BME680 reading failed; continuing with MQ sensors.");
-    uint8_t mode = 0, status = 0, index = 0;
-    if (readBmeRegister(0x74, mode) && readBmeRegister(0x1D, status)
-        && readBmeRegister(0x1E, index)) {
-      Serial.printf("  BME failure readback: ctrl_meas=0x%02X status=0x%02X index=0x%02X elapsed=%lu ms\n",
-                    mode, status, index, static_cast<unsigned long>(millis() - conversionStarted));
-    } else {
-      Serial.println("  BME failure readback: I2C register read failed.");
-    }
-    if (bmeHeaterEnabled) {
-      bmeHeaterEnabled = false;
-      bmeRecoveryReason = "heated_conversion_failed";
-      Serial.println("  BME recovery: retrying with gas heater disabled for this boot.");
-    }
+  bmeConversionDeadline = bme.beginReading();
+  if (bmeConversionDeadline == 0) {
+    pendingBme.environmentQuality = pendingBme.gasQuality = "invalid";
     bmeDetected = false;
     bmeInitAttempts = 0;
     nextBmeRetryAt = millis() + Config::BME_RETRY_INTERVAL_MS;
     bmeRetryScheduled = true;
-    return false;
+    emitTelemetry();
+    return;
   }
+  samplePending = true;
+}
 
-  uint8_t measurementStatus = 0, measurementIndex = 0;
-  const bool fresh = readBmeRegister(0x1D, measurementStatus) && readBmeRegister(0x1E, measurementIndex)
-      && (measurementStatus & 0x20) == 0 // conversion no longer in progress
-      // performReading already requires new data. On this bench sensor,
-      // the index stays at 0xFF with the heater off despite new conversions.
-      && (!bmeHeaterEnabled || !haveBmeMeasurementIndex || measurementIndex != lastBmeMeasurementIndex);
-  Serial.printf("BME conversion: %lu ms, index=%u, status=0x%02X, fresh=%s\n",
-                static_cast<unsigned long>(millis() - conversionStarted), measurementIndex, measurementStatus, fresh ? "true" : "false");
-  if (!fresh) {
-    Serial.println("  ERROR: stale/in-progress BME measurement; scheduling recovery.");
-    bmeDetected = false; bmeInitAttempts = 0; bmeRetryScheduled = true;
+void serviceSample() {
+  if (!samplePending || static_cast<int32_t>(millis() - bmeConversionDeadline) < 0) return;
+  samplePending = false;
+  // remainingReadingMillis is zero here, so this call performs no conversion wait.
+  if (!bme.endReading()) {
+    pendingBme.environmentQuality = pendingBme.gasQuality = "invalid";
+    if (bmeHeaterEnabled) { bmeHeaterEnabled = false; bmeRecoveryReason = "heated_conversion_failed"; }
+    bmeDetected = false;
+    bmeInitAttempts = 0;
     nextBmeRetryAt = millis() + Config::BME_RETRY_INTERVAL_MS;
-    return false;
+    bmeRetryScheduled = true;
+    emitTelemetry();
+    return;
   }
-  lastBmeMeasurementIndex = measurementIndex;
-  haveBmeMeasurementIndex = true;
-  temperature = bme.temperature + temperatureOffset;
-  humidity = bme.humidity;
-  pressureHpa = bme.pressure / 100.0f;
-  gasResistanceKOhms = bme.gas_resistance / 1000.0f;
-
-  const bool environmentValid = isfinite(temperature) && temperature >= -40.0f && temperature <= 85.0f
-      && isfinite(humidity) && humidity >= 0.0f && humidity <= 100.0f
-      && isfinite(pressureHpa) && pressureHpa >= 300.0f && pressureHpa <= 1200.0f;
-  const bool fieldStatusAvailable = bmeHeaterEnabled && readBmeFieldStatus(fieldStatus);
-  heaterStable = fieldStatusAvailable && (fieldStatus & Config::BME680_HEATER_STABLE_MASK) != 0;
-  const bool gasMeasurementValid = fieldStatusAvailable
-      && (fieldStatus & Config::BME680_GAS_VALID_MASK) != 0;
-  gasValid = environmentValid && heaterStable && gasMeasurementValid
-      && bme.gas_resistance > 0 && isfinite(gasResistanceKOhms);
-
-  if (!environmentValid) {
-    Serial.println("  ERROR: environmental values outside BME680 limits.");
-    return false;
-  }
-
-  bmeEnvironmentValid = true;
-  Serial.print("  Temperature              : ");
-  Serial.print(temperature, 2);
-  Serial.println(" °C");
-  Serial.print("  Humidity                 : ");
-  Serial.print(humidity, 2);
-  Serial.println(" %");
-  Serial.print("  Pressure                 : ");
-  Serial.print(pressureHpa, 2);
-  Serial.println(" hPa");
-  if (gasValid) {
-    Serial.print("  Gas resistance           : ");
-    Serial.print(gasResistanceKOhms, 2);
-    Serial.println(" kΩ (not ppm)");
-  } else {
-    Serial.print("  Gas resistance           : unavailable (gas valid=");
-    Serial.print(gasMeasurementValid ? "true" : "false");
-    Serial.print(", heater stable=");
-    Serial.print(heaterStable ? "true" : "false");
-    Serial.println(")");
-  }
-  return gasValid;
+  pendingBme.temperatureC = bme.temperature + temperatureOffset;
+  pendingBme.humidityPct = bme.humidity;
+  pendingBme.pressurePa = bme.pressure;
+  pendingBme.gasResistanceOhm = bme.gas_resistance;
+  pendingBme.environmentValid = isfinite(pendingBme.temperatureC) && pendingBme.temperatureC >= -40.0f
+    && pendingBme.temperatureC <= 85.0f && isfinite(pendingBme.humidityPct)
+    && pendingBme.humidityPct >= 0.0f && pendingBme.humidityPct <= 100.0f
+    && pendingBme.pressurePa >= 30000 && pendingBme.pressurePa <= 120000;
+  pendingBme.environmentQuality = pendingBme.environmentValid ? "valid" : "invalid";
+  const bool statusRead = bmeHeaterEnabled && readBmeFieldStatus(pendingBme.fieldStatus);
+  pendingBme.heaterStable = statusRead && (pendingBme.fieldStatus & Config::BME680_HEATER_STABLE_MASK) != 0;
+  const bool gasStatusValid = statusRead && (pendingBme.fieldStatus & Config::BME680_GAS_VALID_MASK) != 0;
+  pendingBme.gasValid = pendingBme.environmentValid && pendingBme.heaterStable && gasStatusValid
+    && pendingBme.gasResistanceOhm > 0;
+  pendingBme.gasQuality = pendingBme.gasValid ? "valid"
+    : (!statusRead ? "invalid" : ((!bmeHeaterEnabled || !pendingBme.heaterStable) ? "warming_up" : "invalid"));
+  emitTelemetry();
 }
-
-void printSample() {
-  // Always sample the MQ devices, even when a BME680 measurement fails.
-  const MqReading mq135 = readMqSensor(Config::MQ135_PIN);
-  const MqReading mq3 = readMqSensor(Config::MQ3_PIN);
-  const float combinedGasIndex = (mq135.relativeIndex + mq3.relativeIndex) / 2.0f;
-  float temperature = 0.0f;
-  float humidity = 0.0f;
-  float pressureHpa = 0.0f;
-  float gasResistanceKOhms = 0.0f;
-  bool gasValid = false;
-  bool heaterStable = false;
-  uint8_t bmeFieldStatus = 0;
-
-  Serial.println();
-  Serial.println("==================================================");
-  Serial.println("IoTSense sensor readings");
-  const bool bmeValid = printBmeReading(temperature, humidity, pressureHpa, gasResistanceKOhms,
-                                        gasValid, heaterStable, bmeFieldStatus);
-  printMqReading("MQ-135 (relative sensor index)", mq135);
-  printMqReading("MQ-3 (relative sensor index)", mq3);
-
-  Serial.println("Combined gas summary:");
-  Serial.print("  Combined Gas Index       : ");
-  Serial.print(combinedGasIndex, 2);
-  Serial.println(" / 100");
-  Serial.print("  Gas Status               : ");
-  Serial.println(gasStatusFor(combinedGasIndex));
-
-  Serial.println("Sensor limitations:");
-  Serial.println("  MQ indices are normalized ADC readings, not calibrated ppm.");
-  Serial.println("  MQ-135 is not reported as an accurate NH3 measurement.");
-  Serial.println("  MQ-3 is not reported as an accurate cleaning-agent concentration.");
-  Serial.println("  BME680 gas resistance is not a direct ppm measurement.");
-  Serial.println("==================================================");
-
-  // One complete newline-delimited JSON record for the website's Web Serial parser.
-  Serial.print("{\"type\":\"telemetry\",\"schema_version\":1,\"device_id\":\"ESP32-WASH-001\"");
-  Serial.printf(",\"boot_id\":\"%s\",\"sequence\":%lu,\"uptime_ms\":%lu",
-                bootId,
-                static_cast<unsigned long>(sequenceNumber++),
-                static_cast<unsigned long>(millis()));
-  Serial.printf(",\"mq135_raw\":%d,\"mq3_raw\":%d", mq135.raw, mq3.raw);
-  Serial.printf(",\"mq135_pin_voltage_v\":%.3f,\"mq3_pin_voltage_v\":%.3f",
-                mq135.adcVoltage, mq3.adcVoltage);
-  Serial.printf(",\"mq135_sensor_voltage_v\":%.3f,\"mq3_sensor_voltage_v\":%.3f",
-                mq135.sensorVoltage, mq3.sensorVoltage);
-  Serial.printf(",\"mq135_relative_index\":%.2f,\"mq3_relative_index\":%.2f",
-                mq135.relativeIndex, mq3.relativeIndex);
-  Serial.printf(",\"combined_gas_index\":%.2f,\"gas_status\":\"%s\"",
-                combinedGasIndex, gasStatusFor(combinedGasIndex));
-  Serial.printf(",\"bme680_valid\":%s,\"bme680_gas_valid\":%s,\"bme680_heater_stable\":%s,\"bme680_field_status\":%u",
-                bmeValid ? "true" : "false", gasValid ? "true" : "false",
-                heaterStable ? "true" : "false", bmeFieldStatus);
-  Serial.printf(",\"bme680_environment_valid\":%s", bmeEnvironmentValid ? "true" : "false");
-  if (bmeEnvironmentValid) {
-    Serial.printf(",\"temperature_c\":%.2f,\"humidity_pct\":%.2f,\"pressure_hpa\":%.2f", temperature, humidity, pressureHpa);
-  } else {
-    Serial.print(",\"temperature_c\":null,\"humidity_pct\":null,\"pressure_hpa\":null");
-  }
-  if (gasValid) Serial.printf(",\"gas_resistance_kohm\":%.2f", gasResistanceKOhms);
-  else Serial.print(",\"gas_resistance_kohm\":null");
-  Serial.printf(",\"mq135_adc_mv\":%lu,\"mq3_adc_mv\":%lu,\"mq135_average_raw\":%.2f,\"mq3_average_raw\":%.2f,\"mq135_average_mv\":%.2f,\"mq3_average_mv\":%.2f",
-                static_cast<unsigned long>(mq135.calibratedMv), static_cast<unsigned long>(mq3.calibratedMv),
-                mq135.averageRaw, mq3.averageRaw, mq135.averageMv, mq3.averageMv);
-  Serial.printf(",\"bme680_heater_enabled\":%s,\"bme680_heater_temperature_c\":%u,\"bme680_heater_duration_ms\":%u,\"bme680_recovery_reason\":\"%s\"",
-                bmeHeaterEnabled ? "true" : "false", bmeHeaterEnabled ? 300 : 0,
-                bmeHeaterEnabled ? 100 : 0, bmeRecoveryReason);
-  Serial.println(",\"bme680_simulated\":false}");
-}
-
 void setup() {
   Serial.begin(Config::SERIAL_BAUD);
   delay(250);
@@ -370,18 +326,20 @@ void setup() {
   Serial.print("Temperature offset: ");
   Serial.print(temperatureOffset, 2);
   Serial.println(" °C");
-  Serial.println("System ready. Reporting every 2 seconds over USB Serial.");
+  Serial.println("System ready. Reporting every 10 seconds over USB Serial.");
   lastSampleAt = millis();
 }
 
 void loop() {
   const uint32_t now = millis();
-  if (!bmeDetected && bmeRetryScheduled && bmeInitAttempts < Config::BME_MAX_INIT_ATTEMPTS
-      && static_cast<int32_t>(now - nextBmeRetryAt) >= 0) {
+  if (!bmeDetected && bmeRetryScheduled && static_cast<int32_t>(now - nextBmeRetryAt) >= 0) {
+    // Cap each retry burst but keep a slow retry path so a reconnected sensor is discovered.
+    if (bmeInitAttempts >= Config::BME_MAX_INIT_ATTEMPTS) bmeInitAttempts = 0;
     attemptBmeInitialization();
   }
-  if (now - lastSampleAt >= Config::SAMPLE_INTERVAL_MS) {
+  serviceSample();
+  if (!samplePending && now - lastSampleAt >= Config::SAMPLE_INTERVAL_MS) {
     lastSampleAt = now;
-    printSample();
+    beginSample();
   }
 }

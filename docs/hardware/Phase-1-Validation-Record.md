@@ -1,6 +1,6 @@
 # Phase 1 Hardware Validation Record
 
-**Status:** Firmware diagnostics and contract checks are in place, and the current sketch compiles for ESP32 Dev Module. Physical validation remains pending.
+**Status:** Historical record, superseded for current Phase 1 implementation by `../phase-1/Implementation-Record.md` and `../phase-1/Hardware-Acceptance-Checklist.md`. Its earlier successful compile and 2-second sampling statements refer to an earlier firmware revision only. The current firmware compile attempt was blocked before compilation by the installed Windows ESP32 compiler reporting `Illegal System DLL Relocation`; no system-level changes were made. Physical validation remains pending.
 
 ## Bench configuration recorded from the project
 
@@ -10,7 +10,7 @@
 | BME680 | I2C, fixed address `0x76`, SDA GPIO21, SCL GPIO22 |
 | MQ-135 | AO through the documented voltage divider to GPIO34; 12-bit ADC; ADC_11db |
 | MQ-3 | AO through the documented voltage divider to GPIO35; 12-bit ADC; ADC_11db |
-| Sampling | USB Serial at 115200 baud; nominal 2-second interval |
+| Sampling | Earlier firmware revision: USB Serial at 115200 baud; nominal 2-second interval. Current target: 10 seconds; see the Phase 1 implementation record. |
 
 Do not connect either MQ analog output directly to an ESP32 ADC input. Confirm actual resistor values against the wiring before interpreting the derived voltage. ADC values remain relative readings, not ppm.
 
@@ -54,7 +54,7 @@ A valid gas resistance is not a ppm value or a hygiene certification. MQ relativ
 
 Gas quality now reads 0x2B rather than the measurement-status byte. Offline samples preserve retry counts and deadlines instead of resetting them every two seconds. Frontend/firmware contract tests and frontend build pass; the revised sketch has not been compiled or exercised on hardware in this review.
 
-## Approved Phase 0–1 implementation — 2 November 2026
+## Approved Phase 0â€“1 implementation â€” 2 November 2026
 
 The firmware preserves GPIO34 MQ-135, GPIO35 MQ-3, fixed BME address 0x76, oversampling, filter, 320 C / 150 ms heater, 115200 baud and nominal two-second sampling. No upload or physical acceptance was performed.
 
