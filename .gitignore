@@ -12,11 +12,13 @@ venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+*.egg-info/
 
 # JavaScript / frontend
 node_modules/
 dist/
 .vite/
+*.tsbuildinfo
 
 # Local databases, logs and generated output
 *.sqlite3
@@ -24,7 +26,7 @@ dist/
 logs/
 coverage/
 *.log
-/output/phase2-*/
+output/
 
 # Editors and operating systems
 .vscode/

@@ -1,9 +1,6 @@
 # Backend development setup
 
-Phases 6–8 create the FastAPI process, PostgreSQL connection, SQLAlchemy domain models,
-Alembic migrations, health/readiness endpoints, cookie sessions, CSRF protection,
-initial role-scoped user administration, device provisioning and telemetry ingestion.
-Most operational APIs remain for later phases.
+The FastAPI service provides PostgreSQL-backed authentication, organization-scoped user administration, device provisioning, telemetry ingestion, and health/readiness endpoints. See `openapi.yaml` for the API contract. This is a backend foundation; the frontend demo does not depend on it.
 
 ## Requirements
 
@@ -50,8 +47,8 @@ the current user and organization scope. `POST /api/v1/users` creates an invitat
 
 `GET /api/v1/dashboard` returns the signed-in user's persisted dashboard summary;
 `GET /api/v1/washrooms/live` returns the signed-in user's active washrooms, assigned
-devices and newest persisted telemetry event with per-reading units and quality. It
-these are organization-scoped (except for platform super admins). Reading history is
+devices and newest persisted telemetry event with per-reading units and quality. These
+records are organization-scoped (except for platform super admins). Reading history is
 available at `/api/v1/washrooms/{washroomId}/history` with a required `from`/`to`
 range of at most 31 days and bounded page size. The frontend can enable
 this view with `VITE_DATA_MODE=live`; Vite proxies `/api` to `127.0.0.1:8000` by
