@@ -44,6 +44,31 @@ No database schema, backend API, authentication or deployment files were changed
 
 The source-level contracts, frontend tests and production build pass. Firmware compilation itself remains unverified because the installed compiler could not start; do not treat source tests as a successful ESP32 compile.
 
+## Acceptance rerun — 30 November 2026
+
+| Check | Result |
+|---|---|
+| Frontend + firmware source-contract suite | **34/34 passed**, 0 skipped (`npm test`) |
+| TypeScript + Vite production build | **Passed** (`npm run build`) |
+| Firmware/parser contract review | **Passed at source/test level:** firmware emits structured BME680 environment values in °C/%/Pa and gas resistance in ohms; the browser parser validates units and retains valid environment fields when gas quality is invalid/warming up. Regression tests confirm simulated values remain explicitly marked and the physical USB path does not invoke the demo substitution helper. |
+| ESP32 package integrity | **Verified:** Arduino CLI 1.5.1, `esp32:esp32` 3.3.12, tool `esp-x32` 2601. Installed `xtensa-esp32-elf-g++.exe` SHA-256 `ac8d55c45dbcaefe082299357245d7f12786c61a4e3c06a8e21f31d6890fb29e`; the matching cached archive SHA-256 `82cbe0353c2e7c96acc8755c854aaa2d93d346c6a378fc692e60b3912c560108` matches the checksum in the local ESP32 package index. The compiler entry inside the archive matches the installed executable hash and size. |
+| ESP32 compiler launch/firmware compile | **Blocked before compilation:** direct `--version` launch and Arduino CLI compile return Windows `Illegal System DLL Relocation` (system DLL occupied an address range reserved for Windows system DLLs). This persists with the verified executable, so a corrupt/incomplete Arduino package is not indicated. No Windows DLL, registry, or security settings were changed. |
+| Physical acceptance | **Pending:** no genuine board acquisition, voltage measurement, heater observation, or disconnect/reconnect test was performed here. |
+
+### Safe next compile attempt
+
+No repository source change is indicated by the integrity evidence. From an ordinary Windows PowerShell session outside the Codex execution sandbox, try the compile once using the existing verified installation:
+
+```powershell
+$cli = "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
+$sketch = "C:\Users\Manish gowda\Downloads\IoTSense\output\phase1-compile\IoTSenseLive"
+& $cli compile --libraries "C:\Arduino\libraries" --fqbn esp32:esp32:esp32 $sketch
+```
+
+If the same loader error occurs outside the sandbox, preserve the existing installation and use a separate Arduino CLI data directory to reinstall the matching ESP32 core/toolchain side-by-side; do not replace Windows DLLs, alter the registry, or disable security protections. The ESP32 firmware compile gate remains open until an actual successful build is recorded.
+
+The complete software acceptance checks were rerun: 34/34 tests passed and `npm run build` passed. These results validate browser/firmware source contracts but do not prove that the firmware compiles or that the sensors work physically.
+
 ## Outstanding issues and risks
 
 - No live board was opened or flashed during this implementation. Physical sensor data, ADC voltage safety, gas-heater stability, drift and reconnection behavior remain unverified.

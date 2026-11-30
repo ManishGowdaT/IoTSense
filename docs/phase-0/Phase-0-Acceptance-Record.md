@@ -25,3 +25,13 @@
 
 Phase 0 does not assert hardware or research acceptance. It establishes the current software baseline and an auditable, source-mapped sequence for the remaining work.
 
+## Acceptance rerun — 30 November 2026
+
+- A fresh disposable PostgreSQL 18.6 cluster was initialized at `output/phase0-pg-acceptance-20261130`; the existing Compose volume and application database were not opened, reset, or deleted. Docker Desktop's Linux engine was unavailable.
+- Starting the disposable server on `127.0.0.1:5432` was denied by the execution environment (`could not bind IPv4 address "127.0.0.1": Permission denied`), including after an approved elevated retry. The cluster did not start. Migrations 0001–0004, DB connectivity, API startup/readiness, and PostgreSQL-backed API smoke were therefore **not run**. The attempt log is `output/phase0-pg-acceptance-20261130.log`.
+- PostgreSQL is not listening on the expected local port. `/api/v1/ready` cannot be accepted without a live database connection. Existing historical migration/API evidence remains historical and does not satisfy this rerun.
+- The frontend/firmware contract suite passed 34/34 and the production build passed in this rerun; these checks do not close the PostgreSQL gate.
+- Backend pytest was started but produced no completion result before it was interrupted after hanging; count/result is **inconclusive**, not a pass. Re-run it after checking the backend test environment independently.
+
+**Decision:** Phase 0 final acceptance remains **pending**. In a normal local PowerShell session, start PostgreSQL (or Docker Desktop), create a new disposable database, apply Alembic revisions 0001–0004, then run the documented API smoke and verify `/api/v1/health` and `/api/v1/ready`. Do not point the migration command at a database containing data that must be retained.
+
