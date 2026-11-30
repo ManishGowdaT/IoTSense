@@ -60,12 +60,17 @@ The source-level contracts, frontend tests and production build pass. Firmware c
 No repository source change is indicated by the integrity evidence. From an ordinary Windows PowerShell session outside the Codex execution sandbox, try the compile once using the existing verified installation:
 
 ```powershell
-$cli = "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
-$sketch = "C:\Users\Manish gowda\Downloads\IoTSense\output\phase1-compile\IoTSenseLive"
-& $cli compile --libraries "C:\Arduino\libraries" --fqbn esp32:esp32:esp32 $sketch
+Set-Location 'C:\Users\Manish gowda\Downloads\IoTSense'
+$cli = 'C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe'
+$sketch = Join-Path (Get-Location) 'output\phase1-compile\IoTSenseLive'
+$sourceHash = (Get-FileHash 'firmware\esp32\IoTSenseLive.ino' -Algorithm SHA256).Hash
+$stagedHash = (Get-FileHash (Join-Path $sketch 'IoTSenseLive.ino') -Algorithm SHA256).Hash
+if ($sourceHash -ne $stagedHash) { throw 'Staged sketch differs from firmware source; copy the current .ino into the matching sketch folder first.' }
+& $cli compile --libraries 'C:\Arduino\libraries' --fqbn esp32:esp32:esp32 $sketch
+if ($LASTEXITCODE -ne 0) { throw "ESP32 compile failed with exit code $LASTEXITCODE" }
 ```
 
-If the same loader error occurs outside the sandbox, preserve the existing installation and use a separate Arduino CLI data directory to reinstall the matching ESP32 core/toolchain side-by-side; do not replace Windows DLLs, alter the registry, or disable security protections. The ESP32 firmware compile gate remains open until an actual successful build is recorded.
+If the same loader error occurs outside the sandbox, preserve the existing installation and use a separate Arduino CLI data directory to reinstall the matching ESP32 core/toolchain side-by-side; do not replace Windows DLLs, alter the registry, or disable security protections. The staged sketch was hash-checked against `firmware/esp32/IoTSenseLive.ino` before recording these steps. The ESP32 firmware compile gate remains open until an actual successful build is recorded.
 
 The complete software acceptance checks were rerun: 34/34 tests passed and `npm run build` passed. These results validate browser/firmware source contracts but do not prove that the firmware compiles or that the sensors work physically.
 

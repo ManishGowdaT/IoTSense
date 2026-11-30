@@ -31,7 +31,68 @@ Phase 0 does not assert hardware or research acceptance. It establishes the curr
 - Starting the disposable server on `127.0.0.1:5432` was denied by the execution environment (`could not bind IPv4 address "127.0.0.1": Permission denied`), including after an approved elevated retry. The cluster did not start. Migrations 0001–0004, DB connectivity, API startup/readiness, and PostgreSQL-backed API smoke were therefore **not run**. The attempt log is `output/phase0-pg-acceptance-20261130.log`.
 - PostgreSQL is not listening on the expected local port. `/api/v1/ready` cannot be accepted without a live database connection. Existing historical migration/API evidence remains historical and does not satisfy this rerun.
 - The frontend/firmware contract suite passed 34/34 and the production build passed in this rerun; these checks do not close the PostgreSQL gate.
-- Backend pytest was started but produced no completion result before it was interrupted after hanging; count/result is **inconclusive**, not a pass. Re-run it after checking the backend test environment independently.
+- Backend pytest collected 44 tests. The CSV export test was isolated with an 8-second subprocess timeout. Its SQLite fixture setup and call to `export_analytics_csv()` completed and returned a `StreamingResponse`; the hang occurred in the test's `asyncio.run()` while Windows created the event loop self-pipe (`socketpair`/`accept`). The traceback is inside Python's Windows asyncio event-loop initialization, before the response iterator is consumed. The failure is outside the database fixture and application/streaming code, and is consistent with a loopback-socket restriction in this Codex environment; rerun outside Codex to confirm. No application change or test skip was made. Full backend pytest remains **inconclusive** here; rerun outside Codex with a bound.
 
 **Decision:** Phase 0 final acceptance remains **pending**. In a normal local PowerShell session, start PostgreSQL (or Docker Desktop), create a new disposable database, apply Alembic revisions 0001–0004, then run the documented API smoke and verify `/api/v1/health` and `/api/v1/ready`. Do not point the migration command at a database containing data that must be retained.
+
+## Manual Phase 0 acceptance commands (PowerShell)
+
+Run these in a normal local PowerShell session from the repository root. They create a separate PostgreSQL data directory and database on port 55432; they do not use or reset the Compose volume or the configured `iotsense` database. Keep `$cluster` and the assigned `DATABASE_URL` for the whole session.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$pgBin = 'C:\Program Files\PostgreSQL\18\bin'
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$cluster = Join-Path (Get-Location) "output\phase0-manual-$stamp"
+$pgLog = Join-Path (Get-Location) "output\phase0-manual-$stamp.log"
+if (Test-Path $cluster) { throw "Refusing to reuse existing data directory: $cluster" }
+New-Item -ItemType Directory -Force output | Out-Null
+& "$pgBin\initdb.exe" -D $cluster -U iotsense -A trust -E UTF8
+if ($LASTEXITCODE -ne 0) { throw 'initdb failed' }
+& "$pgBin\pg_ctl.exe" -D $cluster -l $pgLog -o '-h 127.0.0.1 -p 55432' start
+if ($LASTEXITCODE -ne 0) { throw 'pg_ctl start failed' }
+& "$pgBin\createdb.exe" -h 127.0.0.1 -p 55432 -U iotsense iotsense_phase0_acceptance
+if ($LASTEXITCODE -ne 0) { throw 'createdb failed' }
+$env:DATABASE_URL = 'postgresql+psycopg://iotsense@127.0.0.1:55432/iotsense_phase0_acceptance'
+```
+
+Then apply/check migrations and start the API in that same terminal:
+
+```powershell
+Set-Location backend
+& .\.venv\Scripts\python.exe -m alembic upgrade head
+if ($LASTEXITCODE -ne 0) { throw 'Alembic migration failed' }
+& .\.venv\Scripts\python.exe -m alembic current
+if ($LASTEXITCODE -ne 0) { throw 'Alembic current failed' }
+& .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second PowerShell window, run the API smoke checks:
+
+```powershell
+$health = Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
+$ready = Invoke-RestMethod http://127.0.0.1:8000/api/v1/ready
+if ($health.status -ne 'ok' -or $ready.status -ne 'ok') { throw 'Health/readiness smoke failed' }
+$health
+$ready
+```
+
+Run backend tests from `backend` in a third window with a 120-second process bound. A timeout terminates the test process and is a failed/inconclusive run, not a pass:
+
+```powershell
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$out = Join-Path $env:TEMP "iotsense-pytest-$stamp.out.log"
+$err = Join-Path $env:TEMP "iotsense-pytest-$stamp.err.log"
+$p = Start-Process -FilePath '.\.venv\Scripts\python.exe' -ArgumentList @('-m','pytest','-q') -WorkingDirectory (Get-Location) -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Backend tests timed out; inspect $out and $err" }
+Get-Content $out
+Get-Content $err
+if ($p.ExitCode -ne 0) { throw "Backend tests failed with exit code $($p.ExitCode)" }
+```
+
+After recording results, stop only this disposable PostgreSQL cluster from the first terminal:
+
+```powershell
+& "$pgBin\pg_ctl.exe" -D $cluster -m fast stop
+```
 
