@@ -139,7 +139,13 @@ export function PersistedWorkspace() {
       setError('');
     } catch (problem) {
       if (controller.signal.aborted || generation !== requests.current.generation) return;
-      if (problem instanceof ApiError && problem.status === 401) setUser(null);
+      if (problem instanceof ApiError && problem.status === 401) {
+        setUser(null);
+        setRooms([]); setDashboard(null); setHistoryRows([]); setHistoryLoaded(false);
+        setIncidents([]); setTasks([]); setStaff([]); setNotifications([]);
+        setNotificationPreferences(null); setFacilities([]); setSelectedRoom('');
+        setSelectedFacility(''); setAnalytics(null); setReportWindow(null); setUpdatedAt(null);
+      }
       setError(problem instanceof Error ? problem.message : 'Could not load live readings.');
     } finally {
       if (requests.current.controller === controller) requests.current.controller = null;
@@ -287,7 +293,13 @@ export function PersistedWorkspace() {
       const current = await requestJson<User>('/auth/refresh', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() } });
       setUser(current);
     } catch (problem) {
-      if (problem instanceof ApiError && problem.status === 401) setUser(null);
+      if (problem instanceof ApiError && problem.status === 401) {
+        setUser(null);
+        setRooms([]); setDashboard(null); setHistoryRows([]); setHistoryLoaded(false);
+        setIncidents([]); setTasks([]); setStaff([]); setNotifications([]);
+        setNotificationPreferences(null); setFacilities([]); setSelectedRoom('');
+        setSelectedFacility(''); setAnalytics(null); setReportWindow(null); setUpdatedAt(null);
+      }
       setError(problem instanceof Error ? problem.message : 'Session refresh failed.');
     } finally { setBusy(false); }
   }

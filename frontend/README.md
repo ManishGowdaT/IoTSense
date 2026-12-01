@@ -1,6 +1,6 @@
 # IoTSense MVP
 
-React dashboard for a stakeholder walkthrough or a direct ESP32 sensor demo. It can show its sample fixtures without backend services, or read MQ-3 and MQ-135 values over USB serial. The unavailable BME680 is represented by clearly labeled simulated values.
+React dashboard connected to the authenticated IoTSense backend by default. It can also run as an isolated stakeholder preview or direct ESP32 USB demo by explicitly selecting sample mode. The unavailable BME680 is only represented by clearly labeled sample inputs in that preview mode.
 
 ## Run locally
 
@@ -12,13 +12,13 @@ npm install
 npm run demo
 ```
 
-This builds the static demo bundle and serves it locally. Open the URL printed by Vite and navigate directly to `/app/dashboard` for the stakeholder walkthrough. If port 4173 is already in use, Vite prints another port; use that port instead.
+This builds and serves the integrated live application. Open the URL printed by Vite and sign in with an already provisioned IoTSense account. If port 4173 is already in use, Vite prints another port; use that port instead.
 
-Use `npm run demo` to build and serve the app. It does not start PostgreSQL, Docker, or the Python API.
+This command does not start PostgreSQL, Docker, the Python API, or the USB gateway. Start those services separately as documented below. To view the standalone stakeholder/USB preview, create `frontend/.env.local` with `VITE_DATA_MODE=sample`, restart Vite, then use `npm run demo`.
 
 ## Run with persisted live device readings
 
-The default `VITE_DATA_MODE=sample` keeps the stakeholder preview. To use backend-persisted telemetry instead:
+The default `VITE_DATA_MODE=live` uses backend-persisted telemetry. For local development:
 
 1. Start the backend API and PostgreSQL using `backend/README.md`, apply the existing migrations, and provision an active user, organization, facility, washroom and device.
 2. In `frontend/.env.local`, set `VITE_DATA_MODE=live` and `VITE_API_BASE_URL=/api/v1`. Optionally set `VITE_BACKEND_ORIGIN=http://127.0.0.1:8000` if the backend uses a different local address.
@@ -33,13 +33,13 @@ Do not place the device key in frontend environment variables or browser code. T
 1. Install the Arduino IDE and the ESP32 board support package.
 2. Open `firmware/esp32/IoTSenseLive.ino`, choose your ESP32 board and USB port, then upload it. The sketch uses GPIO 34 for MQ-135 AO and GPIO 35 for MQ-3 AO; change `MQ3_PIN` and `MQ135_PIN` in the sketch if your wiring differs.
 3. Power the MQ sensor modules as their boards require and connect grounds together. Connect each analog output through the documented 10k/18k divider to its configured ESP32 pin. Keep ESP32 ADC input at or below 3.3 V; retain the voltage dividers on both MQ channels.
-4. Run `npm run demo` in `frontend`, open the app in Chrome or Edge at the localhost URL, and click **Connect ESP32**. Select the ESP32 USB serial port. The first device is assigned to **Main building · North Wing · Washroom 1**. The dashboard reads both JSON telemetry from the supplied sketch and the readable text output from the alternate BME680 test sketch. MQ raw ADC readings appear with live BME680 values when available; missing physical BME680 values remain unavailable. The BME demo inputs checkbox explicitly enables labelled sample fallback before connection.
+4. For direct browser-to-USB testing only, set `VITE_DATA_MODE=sample` in `frontend/.env.local` and restart Vite. Open the app in Chrome or Edge and click **Connect ESP32**. Select the ESP32 USB serial port. These direct USB readings remain in the browser session and are not persisted. For organization-scoped persisted live readings, leave `VITE_DATA_MODE=live` and use the USB gateway described above instead.
 
-Close Arduino Serial Monitor and Serial Plotter before connecting from the browser; only one app can open the USB serial port at a time. If the browser says it failed to open the port, close those Arduino windows and select the ESP32 port again. The washroom detail and analysis views show raw counts, voltage-divider calculations, ADC range use, environmental values, source labels and recent readings. MQ readings are not calibrated gas concentration or ppm. The MVP score is an estimate using the tunable default ranges below; simulated BME680 values are marked in the dashboard and score panel.
+For sample-mode USB testing, close Arduino Serial Monitor and Serial Plotter before connecting from the browser; only one app can open the USB serial port at a time. If the browser cannot open the port, close those Arduino windows and select the ESP32 port again. MQ readings are raw/relative device values, not calibrated gas concentration or ppm. The optional browser MVP score is an estimate using tunable ranges below; simulated BME680 values are explicitly labelled and never enter the authenticated live API workspace.
 
 ## MVP hygiene score
 
-The connected washroom uses the formula requested for the prototype: `Dirty Index = 0.5 × normalized MQ-135 + 0.5 × normalized BME680 VOC`, then `Raw Score = 100 − Dirty Index × 100`. If normalized MQ-3 is at least 0.6 and humidity rises by at least 0.15 percentage points from the previous serial reading, the score gets a 10 point cleaning bonus, capped at 100. Scores of 80–100 are Clean, 50–79 Moderate, and below 50 Dirty. A physical Dirty estimate can create a local session alert. Simulated inputs cannot create physical alerts or cleaning evidence. Integrated live mode displays the backend evaluation instead.
+In sample/USB preview mode, the connected washroom can show the requested prototype formula: `Dirty Index = 0.5 × normalized MQ-135 + 0.5 × normalized BME680 VOC`, then `Raw Score = 100 − Dirty Index × 100`. If normalized MQ-3 is at least 0.6 and humidity rises by at least 0.15 percentage points from the previous serial reading, the score gets a 10 point cleaning bonus, capped at 100. Scores of 80–100 are Clean, 50–79 Moderate, and below 50 Dirty. A physical Dirty estimate can create a local session alert. Simulated inputs cannot create physical alerts or cleaning evidence. Integrated live mode displays the backend evaluation instead.
 
 Initial normalization ranges are in `src/features/live/hygiene.ts`: MQ-135 300–1800 ADC, MQ-3 300–1500 ADC, and BME680 gas resistance 10–150 kΩ, with lower gas resistance mapped to higher VOC response. These are tunable demo defaults, not validated sensor calibration. The app identifies simulated BME680 values in the score panel. The calculation runs in the browser and is not persisted to the backend.
 

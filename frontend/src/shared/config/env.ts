@@ -4,7 +4,7 @@ function readEnv(value: string | undefined, fallback: string): string {
 
 export const appConfig = {
   apiBaseUrl: readEnv(import.meta.env.VITE_API_BASE_URL, '/api/v1'),
-  dataMode: readEnv(import.meta.env.VITE_DATA_MODE, 'sample'),
+  dataMode: readEnv(import.meta.env.VITE_DATA_MODE, 'live'),
   appName: readEnv(import.meta.env.VITE_APP_NAME, 'IoTSense'),
 } as const;
 

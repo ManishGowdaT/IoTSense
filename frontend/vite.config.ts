@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_');
-  const dataMode = (process.env.VITE_DATA_MODE || env.VITE_DATA_MODE || 'sample').trim();
+  const dataMode = (process.env.VITE_DATA_MODE || env.VITE_DATA_MODE || 'live').trim();
   if (!['sample', 'simulation', 'live'].includes(dataMode)) {
     throw new Error('VITE_DATA_MODE must be sample, simulation or live.');
   }
