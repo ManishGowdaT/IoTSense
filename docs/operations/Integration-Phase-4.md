@@ -2,6 +2,29 @@
 
 The integrated workspace uses persisted hygiene-v1 evaluations from the existing MQ-135 backend policy. Browser USB estimates remain labelled prototypes. The gas/VOC algorithm revision remains a separate policy decision.
 
+## Characterize from labeled development evidence
+
+The project-specific fitter accepts one registered MQ-135 at one facility per run. It uses only `live_hardware` `relative_index` observations labeled independently as `control_low` or `control_high`, with `quality=valid` or `uncalibrated` and `split=development`. It rejects simulated, missing, invalid, stale, warming-up and held-out rows. At least three independent sessions per condition are required. The observed direction must be increasing because that is the direction supported by the current MQ-135 scoring policy; a reversed or tied response produces no candidate.
+
+The CSV must include these columns exactly (extra columns are allowed):
+
+```text
+observation_id,observed_at,site_id,sensor_id,sensor_key,metric,value,unit,quality,source_mode,split,session_id,independent_label,reference_labeler_id,dataset_version,protocol_id
+```
+
+`site_id` and `sensor_id` are registered UUIDs; `observed_at` is timezone-aware ISO-8601. Keep the source evidence and protocol version in the project's access-controlled research storage. Do not put identifiable or confidential observations in Git. Create the candidate in a new, non-existing output file:
+
+```powershell
+Set-Location C:\Users\Manish\Downloads\IoTSense\backend
+./.venv/Scripts/python.exe -m scripts.characterize_calibration `
+  ..\secrets\phase4-development-observations.csv `
+  --output ..\secrets\phase4-candidate.json
+```
+
+The command records the exact input SHA-256, per-condition session and observation counts, labeler counts, session-median dispersion and a deterministic calibration version. The result is always `pending_review`; fitting does not approve or apply values. The CSV hash identifies the exact file but is not a substitute for an auditable source dataset or independent labels.
+
+Review the protocol, source records, sensor/facility identity, response direction, dispersion and proposed anchors. An authorized reviewer must then record approval in the candidate's approval object (`status=approved`, reviewer identity and timezone-aware approval time) and retain the signed review evidence. Validate the reviewed file first using the existing command below. Its provenance binds the candidate to the original sensor and facility, so approval cannot move it to another sensor/site. Only after independent review and explicit operator authorization should the documented `--apply` command be used. Do not approve an example or unit-test fixture.
+
 ## Apply reviewed calibration
 
 Prepare a private JSON calibration record using experimental baseline_index and attention_index values in 0–100, attention above baseline, calibration_version and approval containing status approved, approved_by and a timezone-aware approved_at. Optional alert_index requires explicit alert_severity low, medium or high. Keep experiment evidence with the approval record.
