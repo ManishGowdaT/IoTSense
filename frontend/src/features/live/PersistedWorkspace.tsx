@@ -22,6 +22,7 @@ type Dashboard = {
 type HistoricalReading = Reading & { event_id: string; sequence: number; source_mode: string; firmware_version: string; observed_at: string; received_at: string };
 type Incident = { id: string; washroom_id: string; title: string; severity: string; status: string; opened_at: string; source_mode: string; evidence_summary: string };
 type Task = { id: string; washroom_id: string; title: string; status: string; assignee_id: string | null; incident_id: string | null; created_at: string; events?: Array<{ id: string; event_type: string; occurred_at: string; note: string | null }> };
+type CleaningRecovery = { definition: string; eri: { confirmed_cleanings: number; with_observed_recovery: number; recovery_coverage_percent: number | null; median_recovery_seconds: number | null }; items: Array<{ id: string; task_id: string; washroom_id: string; verifier_id: string; outcome: string; confirmed_at: string; recovery_seconds: number | null }> };
 type Staff = { id: string; display_name: string; role: string; status: string };
 type AnalyticsReport = {
   from: string; to: string; interval: string; timezone: string; total: number; has_more: boolean; page: number;
@@ -84,6 +85,7 @@ export function PersistedWorkspace() {
   const [selectedFacility, setSelectedFacility] = useState('');
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [cleaningRecovery, setCleaningRecovery] = useState<CleaningRecovery | null>(null);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskIncidentId, setTaskIncidentId] = useState('');
   const [taskNote, setTaskNote] = useState('');
@@ -111,11 +113,12 @@ export function PersistedWorkspace() {
     requests.current.controller = controller;
     setLoading(true);
     try {
-      const [data, summary, alertPage, taskPage, usersPage, notificationPage, preferences] = await Promise.all([
+      const [data, summary, alertPage, taskPage, recoveryReport, usersPage, notificationPage, preferences] = await Promise.all([
         requestJson<Snapshot>(`/washrooms/live${selectedFacility ? `?facility_id=${encodeURIComponent(selectedFacility)}` : ''}`, { cache: 'no-store', signal: controller.signal }),
         requestJson<Dashboard>(`/dashboard${selectedFacility ? `?facility_id=${encodeURIComponent(selectedFacility)}` : ''}`, { cache: 'no-store', signal: controller.signal }),
         requestJson<{ items: Incident[] }>('/alerts?page=1&page_size=100', { cache: 'no-store', signal: controller.signal }),
         requestJson<{ items: Task[] }>('/cleaning/tasks?page=1&page_size=100', { cache: 'no-store', signal: controller.signal }),
+        requestJson<CleaningRecovery>('/cleaning/recovery?limit=100', { cache: 'no-store', signal: controller.signal }),
         ['super_admin', 'facility_admin'].includes(user.role)
           ? requestJson<{ items: Staff[] }>('/users?page=1&page_size=200', { cache: 'no-store', signal: controller.signal })
           : Promise.resolve({ items: [] as Staff[] }),
@@ -132,6 +135,7 @@ export function PersistedWorkspace() {
       setDashboard(summary);
       setIncidents(alertPage.items);
       setTasks(taskPage.items);
+      setCleaningRecovery(recoveryReport);
       setStaff(usersPage.items.filter((item) => item.role === 'maintenance_staff' && item.status === 'active'));
       setNotifications(notificationPage.items);
       setNotificationPreferences(preferences);
@@ -334,6 +338,15 @@ export function PersistedWorkspace() {
     finally { setBusy(false); }
   }
 
+  async function confirmCleaning(task: Task, outcome: 'confirmed' | 'rework_required') {
+    if (!taskNote.trim()) { setError('Enter an independent inspection note before recording the result.'); return; }
+    setBusy(true); setError('');
+    try {
+      await requestJson(`/cleaning/tasks/${task.id}/confirm`, { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() }, body: { outcome, note: taskNote.trim() } });
+      setTaskNote(''); await load();
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not record independent inspection.'); }
+    finally { setBusy(false); }
+  }
   if (!sessionChecked) return <main className="api-workspace"><section className="api-card"><h1>IoTSense</h1><p>Checking your workspace sessionâ€¦</p></section></main>;
   if (!user) return <main className="api-workspace"><section className="api-login api-card">
     <div className="api-brand"><Activity /><span><b>IoTSense</b><small>Live facility workspace</small></span></div>
@@ -356,6 +369,10 @@ export function PersistedWorkspace() {
     { sensor_key: 'bme680', metric: 'gas_resistance_ohm', value: null, unit: 'Ohm', quality: 'missing', metadata: {} },
     ] as Reading[];
 
+  const roomConfirmations = targetRoom ? cleaningRecovery?.items.filter((item) => item.washroom_id === targetRoom.washroom_id) ?? [] : [];
+  const roomConfirmedCount = roomConfirmations.filter((item) => item.outcome === 'confirmed').length;
+  const roomRecoveredDurations = roomConfirmations.filter((item) => item.outcome === 'confirmed' && item.recovery_seconds !== null).map((item) => item.recovery_seconds as number).sort((a, b) => a - b);
+  const roomRecoveryMedian = roomRecoveredDurations.length ? roomRecoveredDurations.length % 2 ? roomRecoveredDurations[Math.floor(roomRecoveredDurations.length / 2)] : (roomRecoveredDurations[roomRecoveredDurations.length / 2 - 1] + roomRecoveredDurations[roomRecoveredDurations.length / 2]) / 2 : null;
   return <div className="app-shell">
     {mobileOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
     <aside className={`sidebar ${mobileOpen ? 'sidebar-open' : ''}`}>
@@ -394,9 +411,10 @@ export function PersistedWorkspace() {
         </section>
         <section className="api-card api-operations"><div className="api-section-heading"><div><h2>Cleaning tasks</h2><p>Completion records staff-reported work; it is not automatic sensor verification.</p></div></div>
           {['super_admin', 'facility_admin'].includes(user.role) && <form className="api-task-form" onSubmit={(event) => void createCleaningTask(event)}><input aria-label="Cleaning task title" maxLength={160} required placeholder="Create a cleaning task" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} /><select aria-label="Assign to maintenance staff" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}><option value="">Unassigned</option>{staff.map((member) => <option key={member.id} value={member.id}>{member.display_name}</option>)}</select><select aria-label="Related incident" value={taskIncidentId} onChange={(event) => setTaskIncidentId(event.target.value)}><option value="">No linked incident</option>{incidents.filter((item) => item.washroom_id === targetRoom.washroom_id && item.status !== 'resolved').map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select><button className="button button-primary" disabled={busy}>Create</button></form>}
-          <label>Task completion note or cancellation reason<input aria-label="Task note" maxLength={1000} value={taskNote} onChange={(event) => setTaskNote(event.target.value)} /></label>
-          {tasks.filter((item) => item.washroom_id === targetRoom.washroom_id).map((item) => <div className="api-operation-row" key={item.id}><div><b>{item.title}</b><small>{item.status.replaceAll('_', ' ')}{item.assignee_id ? ` Â· staff ${item.assignee_id.slice(0, 8)}` : ' Â· unassigned'}</small><small>Created {new Date(item.created_at).toLocaleString()}</small>{item.incident_id && <small>Linked incident · {item.incident_id}</small>}{item.events?.map((event) => <small key={event.id}>{event.event_type} · {new Date(event.occurred_at).toLocaleString()}{event.note ? ` · ${event.note}` : ''}</small>)}</div>{item.status === 'assigned' && (['super_admin', 'facility_admin'].includes(user.role) || item.assignee_id === user.id) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'start')}>Start</button>}{item.status === 'in_progress' && (['super_admin', 'facility_admin'].includes(user.role) || item.assignee_id === user.id) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'complete')}>Complete</button>}{['super_admin', 'facility_admin'].includes(user.role) && ['assigned', 'in_progress'].includes(item.status) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'cancel')}>Cancel</button>}</div>)}
+          <label>Task note, cancellation reason, or independent inspection note<input aria-label="Task note" maxLength={2000} value={taskNote} onChange={(event) => setTaskNote(event.target.value)} /></label>
+          {tasks.filter((item) => item.washroom_id === targetRoom.washroom_id).map((item) => <div className="api-operation-row" key={item.id}><div><b>{item.title}</b><small>{item.status.replaceAll('_', ' ')}{item.assignee_id ? ` - staff ${item.assignee_id.slice(0, 8)}` : ' - unassigned'}</small><small>Created {new Date(item.created_at).toLocaleString()}</small>{item.events?.map((event) => <small key={event.id}>{event.event_type} - {new Date(event.occurred_at).toLocaleString()}{event.note ? ` - ${event.note}` : ''}</small>)}</div>{item.status === 'assigned' && (['super_admin', 'facility_admin'].includes(user.role) || item.assignee_id === user.id) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'start')}>Start</button>}{item.status === 'in_progress' && (['super_admin', 'facility_admin'].includes(user.role) || item.assignee_id === user.id) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'complete')}>Complete</button>}{item.status === 'completed' && ['super_admin', 'facility_admin'].includes(user.role) && <><button className="button button-secondary" disabled={busy} onClick={() => void confirmCleaning(item, 'confirmed')}>Confirm inspection</button><button className="button button-secondary" disabled={busy} onClick={() => void confirmCleaning(item, 'rework_required')}>Request rework</button></>}{['super_admin', 'facility_admin'].includes(user.role) && ['assigned', 'in_progress'].includes(item.status) && <button className="button button-secondary" disabled={busy} onClick={() => void updateTask(item, 'cancel')}>Cancel</button>}</div>)}
           {!tasks.some((item) => item.washroom_id === targetRoom.washroom_id) && <p className="api-subtle">No cleaning tasks for this washroom.</p>}
+          {cleaningRecovery && <div className="api-eri-summary"><h3>Environmental Recovery Indicator (ERI) for this washroom</h3><p>{cleaningRecovery.definition}</p><div className="api-summary-grid"><article className="api-card"><small>Independent confirmations</small><strong>{roomConfirmedCount}</strong></article><article className="api-card"><small>Observed valid recovery</small><strong>{roomRecoveredDurations.length}</strong></article><article className="api-card"><small>Recovery coverage</small><strong>{roomConfirmedCount ? `${Math.round(100 * roomRecoveredDurations.length / roomConfirmedCount)}%` : '-'}</strong></article><article className="api-card"><small>Median recovery time</small><strong>{roomRecoveryMedian == null ? '-' : `${Math.round(roomRecoveryMedian / 60)} min`}</strong></article></div>{roomConfirmations.map((item) => <small key={item.id}>Inspection {item.outcome} - {new Date(item.confirmed_at).toLocaleString()} - {item.recovery_seconds == null ? 'Environmental recovery not observed' : `recovery ${Math.round(item.recovery_seconds / 60)} min`}</small>)}</div>}
         </section>
       </section>
       <section className="api-card api-note"><AlertTriangle size={17} /><p>MQ readings are displayed as device-reported ADC/relative sensor values. They are not ppm or laboratory measurements. Any numeric score is an environmental indicator using approved, calibrated MQ-135 input; it is not proof of cleanliness or pathogen absence.</p></section>

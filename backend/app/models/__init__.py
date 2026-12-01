@@ -3,6 +3,7 @@
 from app.models.entities import (
     AlertEvent,
     AuditLog,
+    CleaningConfirmation,
     CleaningEvent,
     CleaningTask,
     Device,
@@ -28,6 +29,7 @@ __all__ = [
     "AlertEvent",
     "AuditLog",
     "CleaningEvent",
+    "CleaningConfirmation",
     "CleaningTask",
     "Device",
     "DeviceEvent",

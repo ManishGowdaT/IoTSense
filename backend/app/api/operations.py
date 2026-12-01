@@ -15,9 +15,11 @@ from app.db.session import get_db
 from app.models import (
     AlertEvent,
     AuditLog,
+    CleaningConfirmation,
     CleaningEvent,
     CleaningTask,
     Facility,
+    HygieneScore,
     Incident,
     User,
     Washroom,
@@ -114,6 +116,21 @@ class CompleteTaskRequest(BaseModel):
     evidence_reference: str | None = Field(default=None, max_length=500)
 
 
+class CleaningConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    outcome: str = Field(pattern="^(confirmed|rework_required)$")
+    note: str = Field(min_length=1, max_length=2000)
+    evidence_reference: str | None = Field(default=None, max_length=500)
+
+    @field_validator("note")
+    @classmethod
+    def trim_confirmation_note(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("An inspection note is required.")
+        return value
+
+
 class CancelTaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(min_length=1, max_length=1000)
@@ -168,9 +185,30 @@ def _task_data(db: Session, task: CleaningTask) -> dict:
                 "actor_id": e.actor_user_id,
                 "occurred_at": e.occurred_at,
                 "note": e.note,
+                "evidence_reference": e.evidence_reference,
             }
             for e in events
         ],
+    }
+
+
+def _confirmation_data(row: CleaningConfirmation, recovery_at: datetime | None = None) -> dict:
+    duration = (
+        max(0, int((recovery_at - row.confirmed_at).total_seconds()))
+        if recovery_at is not None
+        else None
+    )
+    return {
+        "id": row.id,
+        "task_id": row.task_id,
+        "washroom_id": row.washroom_id,
+        "verifier_id": row.verifier_user_id,
+        "outcome": row.outcome,
+        "confirmed_at": row.confirmed_at,
+        "note": row.note,
+        "evidence_reference": row.evidence_reference,
+        "environmental_recovery_at": recovery_at,
+        "recovery_seconds": duration,
     }
 
 
@@ -540,3 +578,185 @@ def cancel_task(
     db: Session = Depends(get_db),
 ) -> dict:
     return _task_mutation(task_id, auth, db, transition="cancel", note=payload.reason)
+
+
+@router.post("/cleaning/tasks/{task_id}/confirm")
+def confirm_cleaning(
+    task_id: UUID,
+    payload: CleaningConfirmationRequest,
+    auth: AuthContext = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Record an independent, human inspection; task completion remains self-reported."""
+    if auth.user.role not in {"super_admin", "facility_admin"}:
+        raise _problem(
+            403,
+            "confirmation_forbidden",
+            "Forbidden",
+            "Only an independent facility reviewer may confirm cleaning.",
+        )
+    task = _authorized_task(auth, db, task_id)
+    if task.status != "completed":
+        raise _problem(
+            409,
+            "task_not_completed",
+            "Task not completed",
+            "A task must be staff-completed before inspection.",
+        )
+    completion_actor = db.scalar(
+        select(CleaningEvent.actor_user_id)
+        .where(CleaningEvent.task_id == task.id, CleaningEvent.event_type == "completed")
+        .order_by(CleaningEvent.occurred_at.desc(), CleaningEvent.id.desc())
+        .limit(1)
+    )
+    if auth.user.id in {task.assignee_user_id, completion_actor}:
+        raise _problem(
+            403,
+            "independent_verifier_required",
+            "Independent reviewer required",
+            "The assigned cleaner and task completer cannot confirm their own work.",
+        )
+    now = datetime.now(UTC)
+    confirmation = CleaningConfirmation(
+        id=uuid4(),
+        task_id=task.id,
+        washroom_id=task.washroom_id,
+        verifier_user_id=auth.user.id,
+        outcome=payload.outcome,
+        confirmed_at=now,
+        note=payload.note,
+        evidence_reference=payload.evidence_reference,
+    )
+    db.add(confirmation)
+    db.add(
+        CleaningEvent(
+            id=uuid4(),
+            task_id=task.id,
+            event_type=(
+                "independently_confirmed" if payload.outcome == "confirmed" else "rework_required"
+            ),
+            actor_user_id=auth.user.id,
+            occurred_at=now,
+            note=payload.note,
+            evidence_reference=payload.evidence_reference,
+        )
+    )
+    if payload.outcome == "rework_required":
+        task.status = "in_progress"
+        task.completed_at = None
+        task.updated_at = now
+        _audit(
+            db,
+            auth,
+            task.washroom_id,
+            "cleaning_task.reopened_for_rework",
+            "cleaning_task",
+            task.id,
+        )
+    _audit(
+        db,
+        auth,
+        task.washroom_id,
+        f"cleaning.{payload.outcome}",
+        "cleaning_confirmation",
+        confirmation.id,
+        {"task_id": str(task.id), "outcome": payload.outcome},
+    )
+    db.commit()
+    db.refresh(confirmation)
+    return _confirmation_data(confirmation)
+
+
+@router.get("/cleaning/recovery")
+def cleaning_recovery(
+    washroom_id: UUID | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    auth: AuthContext = Depends(
+        require_roles("super_admin", "facility_admin", "maintenance_staff", "viewer")
+    ),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Report time from independent confirmation to first later valid physical clean score."""
+    scoped = select(Washroom.id).join(Facility, Facility.id == Washroom.facility_id)
+    if auth.user.role != "super_admin":
+        scoped = scoped.where(Facility.organization_id == auth.user.organization_id)
+    if washroom_id is not None:
+        scoped = scoped.where(Washroom.id == washroom_id)
+    confirmations = list(
+        db.scalars(
+            select(CleaningConfirmation)
+            .where(CleaningConfirmation.washroom_id.in_(scoped))
+            .order_by(CleaningConfirmation.confirmed_at.desc(), CleaningConfirmation.id)
+            .limit(limit)
+        )
+    )
+    recoverable = [row for row in confirmations if row.outcome == "confirmed"]
+    scores_by_room: dict[UUID, list[HygieneScore]] = {}
+    if recoverable:
+        score_rows = db.scalars(
+            select(HygieneScore)
+            .where(
+                HygieneScore.washroom_id.in_({row.washroom_id for row in recoverable}),
+                HygieneScore.quality == "valid",
+                HygieneScore.source_mode == "live_hardware",
+                HygieneScore.classification == "clean",
+                HygieneScore.value.is_not(None),
+            )
+            .order_by(HygieneScore.calculated_at, HygieneScore.id)
+        )
+        for score in score_rows:
+            scores_by_room.setdefault(score.washroom_id, []).append(score)
+    items = []
+    durations = []
+    for row in confirmations:
+        score = (
+            next(
+                (
+                    candidate
+                    for candidate in scores_by_room.get(row.washroom_id, [])
+                    if candidate.calculated_at >= row.confirmed_at
+                ),
+                None,
+            )
+            if row.outcome == "confirmed"
+            else None
+        )
+        item = _confirmation_data(row, score.calculated_at if score else None)
+        item["environmental_recovery_score_id"] = score.id if score else None
+        items.append(item)
+        if item["recovery_seconds"] is not None:
+            durations.append(item["recovery_seconds"])
+    durations.sort()
+    median = None
+    if durations:
+        middle = len(durations) // 2
+        median = (
+            durations[middle]
+            if len(durations) % 2
+            else round((durations[middle - 1] + durations[middle]) / 2, 1)
+        )
+    confirmed_count = len(recoverable)
+    recovered_count = len(durations)
+    return {
+        "eri_version": "eri-v1",
+        "definition": (
+            "Environmental Recovery Indicator (ERI) coverage is the share of independent "
+            "cleaning confirmations followed by a valid, physical, classified-clean backend "
+            "score. Median recovery time is reported for recovered cases only."
+        ),
+        "window_start": "independent confirmation timestamp",
+        "recovery_evidence": (
+            "valid live_hardware HygieneScore classified clean; simulated, invalid, "
+            "uncalibrated and missing scores are excluded"
+        ),
+        "eri": {
+            "confirmed_cleanings": confirmed_count,
+            "with_observed_recovery": recovered_count,
+            "recovery_coverage_percent": round(100 * recovered_count / confirmed_count, 1)
+            if confirmed_count
+            else None,
+            "median_recovery_seconds": median,
+        },
+        "items": items,
+        "limit": limit,
+    }

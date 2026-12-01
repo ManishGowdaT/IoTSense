@@ -369,6 +369,31 @@ class CleaningEvent(Base):
     evidence_reference: Mapped[str | None] = mapped_column(String(500))
 
 
+class CleaningConfirmation(Base):
+    """Append-only independent inspection of a completed cleaning task."""
+
+    __tablename__ = "cleaning_confirmations"
+    __table_args__ = (
+        Index("ix_cleaning_confirmations_washroom_confirmed", "washroom_id", "confirmed_at"),
+        Index("ix_cleaning_confirmations_task_confirmed", "task_id", "confirmed_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    task_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("cleaning_tasks.id", ondelete="RESTRICT"), nullable=False
+    )
+    washroom_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("washrooms.id", ondelete="RESTRICT"), nullable=False
+    )
+    verifier_user_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    outcome: Mapped[str] = mapped_column(String(24), nullable=False)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_reference: Mapped[str | None] = mapped_column(String(500))
+
+
 class DeviceEvent(Base):
     __tablename__ = "device_events"
     __table_args__ = (Index("ix_device_events_device_occurred", "device_id", "occurred_at"),)

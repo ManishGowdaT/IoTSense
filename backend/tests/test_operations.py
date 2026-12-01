@@ -1,5 +1,5 @@
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -8,9 +8,12 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import AuthContext
 from app.api.operations import (
+    CleaningConfirmationRequest,
     CreateTaskRequest,
     _incident_action,
     _task_mutation,
+    cleaning_recovery,
+    confirm_cleaning,
     create_task,
     get_task,
 )
@@ -19,7 +22,9 @@ from app.models import (
     AlertEvent,
     AuditLog,
     CleaningEvent,
+    CleaningTask,
     Facility,
+    HygieneScore,
     Incident,
     Organization,
     User,
@@ -183,6 +188,121 @@ class OperationsLifecycleTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as hidden:
             get_task(foreign_task["id"], self.admin_auth, self.db)
         self.assertEqual(hidden.exception.status_code, 404)
+
+    def test_independent_confirmation_and_eri_require_valid_physical_recovery(self):
+        created = create_task(
+            CreateTaskRequest(
+                washroom_id=self.room.id, title="Clean and inspect", assignee_id=self.staff.id
+            ),
+            self.admin_auth,
+            self.db,
+        )
+        _task_mutation(created["id"], self.staff_auth, self.db, transition="start")
+        _task_mutation(created["id"], self.staff_auth, self.db, transition="complete")
+        confirmation = confirm_cleaning(
+            created["id"],
+            CleaningConfirmationRequest(outcome="confirmed", note="Inspection passed"),
+            self.admin_auth,
+            self.db,
+        )
+        self.assertEqual(confirmation["outcome"], "confirmed")
+        confirmed_at = confirmation["confirmed_at"]
+        no_sensor_recovery = cleaning_recovery(self.room.id, 100, self.admin_auth, self.db)
+        self.assertEqual(no_sensor_recovery["eri"]["with_observed_recovery"], 0)
+        self.assertIsNone(no_sensor_recovery["items"][0]["recovery_seconds"])
+        self.db.add_all(
+            [
+                HygieneScore(
+                    id=uuid4(),
+                    washroom_id=self.room.id,
+                    value=90,
+                    classification="clean",
+                    algorithm_version="fusion-test",
+                    quality="valid",
+                    source_mode="live_hardware",
+                    calculated_at=confirmed_at + timedelta(minutes=6),
+                    explanation=[],
+                ),
+                HygieneScore(
+                    id=uuid4(),
+                    washroom_id=self.room.id,
+                    value=99,
+                    classification="clean",
+                    algorithm_version="fusion-test",
+                    quality="valid",
+                    source_mode="simulation",
+                    calculated_at=confirmed_at + timedelta(minutes=1),
+                    explanation=[],
+                ),
+                HygieneScore(
+                    id=uuid4(),
+                    washroom_id=self.room.id,
+                    value=99,
+                    classification="clean",
+                    algorithm_version="fusion-test",
+                    quality="uncalibrated",
+                    source_mode="live_hardware",
+                    calculated_at=confirmed_at + timedelta(minutes=2),
+                    explanation=[],
+                ),
+            ]
+        )
+        self.db.commit()
+        report = cleaning_recovery(self.room.id, 100, self.admin_auth, self.db)
+        self.assertEqual(report["eri"]["confirmed_cleanings"], 1)
+        self.assertEqual(report["eri"]["with_observed_recovery"], 1)
+        self.assertEqual(report["eri"]["recovery_coverage_percent"], 100.0)
+        self.assertEqual(report["items"][0]["recovery_seconds"], 360)
+
+    def test_task_completer_cannot_self_confirm_and_open_task_cannot_be_confirmed(self):
+        created = create_task(
+            CreateTaskRequest(washroom_id=self.room.id, title="Clean"), self.admin_auth, self.db
+        )
+        with self.assertRaises(HTTPException) as not_completed:
+            confirm_cleaning(
+                created["id"],
+                CleaningConfirmationRequest(outcome="confirmed", note="Checked"),
+                self.admin_auth,
+                self.db,
+            )
+        self.assertEqual(not_completed.exception.status_code, 409)
+        started = _task_mutation(created["id"], self.admin_auth, self.db, transition="start")
+        _task_mutation(started["id"], self.admin_auth, self.db, transition="complete")
+        with self.assertRaises(HTTPException) as self_confirmation:
+            confirm_cleaning(
+                created["id"],
+                CleaningConfirmationRequest(outcome="confirmed", note="Self check"),
+                self.admin_auth,
+                self.db,
+            )
+        self.assertEqual(self_confirmation.exception.status_code, 403)
+
+    def test_rework_finding_reopens_task_and_keeps_inspection_audited(self):
+        created = create_task(
+            CreateTaskRequest(washroom_id=self.room.id, title="Clean", assignee_id=self.staff.id),
+            self.admin_auth,
+            self.db,
+        )
+        _task_mutation(created["id"], self.staff_auth, self.db, transition="start")
+        _task_mutation(created["id"], self.staff_auth, self.db, transition="complete")
+        result = confirm_cleaning(
+            created["id"],
+            CleaningConfirmationRequest(outcome="rework_required", note="Floor still wet"),
+            self.admin_auth,
+            self.db,
+        )
+        self.assertEqual(result["outcome"], "rework_required")
+        task = self.db.get(CleaningTask, created["id"])
+        self.assertEqual(task.status, "in_progress")
+        self.assertIsNone(task.completed_at)
+        self.assertEqual(
+            self.db.scalar(
+                select(func.count())
+                .select_from(AuditLog)
+                .where(AuditLog.action == "cleaning_task.reopened_for_rework")
+            ),
+            1,
+        )
 
 
 if __name__ == "__main__":
