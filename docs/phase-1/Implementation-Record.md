@@ -2,7 +2,7 @@
 
 **Date:** 30 November 2026  
 **Roadmap:** `../audits/IoTSense_Complete_Phase_Wise_Implementation_Plan.md`  
-**Status:** Firmware/frontend implementation completed. Automated frontend checks passed; ESP32 compilation could not launch the installed compiler in this Windows environment. **Physical hardware acceptance is pending.**
+**Status (updated 1 December 2026):** Firmware/frontend software checks and ESP32 Dev Module compilation passed. **Physical hardware acceptance is pending.**
 
 ## Scope completed in this change
 
@@ -55,9 +55,9 @@ The source-level contracts, frontend tests and production build pass. Firmware c
 | ESP32 compiler launch/firmware compile | **Blocked before compilation:** direct `--version` launch and Arduino CLI compile return Windows `Illegal System DLL Relocation` (system DLL occupied an address range reserved for Windows system DLLs). This persists with the verified executable, so a corrupt/incomplete Arduino package is not indicated. No Windows DLL, registry, or security settings were changed. |
 | Physical acceptance | **Pending:** no genuine board acquisition, voltage measurement, heater observation, or disconnect/reconnect test was performed here. |
 
-### Safe next compile attempt
+### Reproducible compile command
 
-No repository source change is indicated by the integrity evidence. From an ordinary Windows PowerShell session outside the Codex execution sandbox, try the compile once using the existing verified installation:
+The command below was run successfully in authorized local execution on 1 December 2026 using the existing verified installation. It compiles only and does not upload:
 
 ```powershell
 Set-Location 'C:\Users\Manish gowda\Downloads\IoTSense'
@@ -70,7 +70,7 @@ if ($sourceHash -ne $stagedHash) { throw 'Staged sketch differs from firmware so
 if ($LASTEXITCODE -ne 0) { throw "ESP32 compile failed with exit code $LASTEXITCODE" }
 ```
 
-If the same loader error occurs outside the sandbox, preserve the existing installation and use a separate Arduino CLI data directory to reinstall the matching ESP32 core/toolchain side-by-side; do not replace Windows DLLs, alter the registry, or disable security protections. The staged sketch was hash-checked against `firmware/esp32/IoTSenseLive.ino` before recording these steps. The ESP32 firmware compile gate remains open until an actual successful build is recorded.
+The earlier sandbox launch reported `Illegal System DLL Relocation`; the compiler launched in authorized local execution, indicating that the prior launch failure was confined to that execution context. Compilation then found a duplicate global declaration of `bmeConversionDeadline`. Removing the duplicate allowed the unchanged acquisition logic to compile. The staged source SHA-256 was `A3E4678C06CC480BC07BE6E14AF4C68E2D498EC0A4108D2402F2A916B3DF25A4`. ESP32 core 3.3.12 and Adafruit BME680 2.0.6 / Unified Sensor 1.1.15 / BusIO 1.17.4 were used. Result: **322,776 bytes (24%) program storage; 23,988 bytes (7%) global variables**. No system DLL, registry, security settings, Arduino core or libraries were changed.
 
 The complete software acceptance checks were rerun: 34/34 tests passed and `npm run build` passed. These results validate browser/firmware source contracts but do not prove that the firmware compiles or that the sensors work physically.
 
@@ -82,6 +82,12 @@ The complete software acceptance checks were rerun: 34/34 tests passed and `npm 
 - Device clock is marked `unsynchronized`; the device sends uptime, not a UTC timestamp. Backend ingestion must assign receipt time in its future phase.
 - Older serial records remain accepted where possible. Old formats cannot provide the full new quality/provenance contract.
 
-## Acceptance gate
+## Follow-up acceptance — 1 December 2026
 
-Phase 1 is **not accepted** until the ESP32 sketch compiles successfully and the user records every physical check in `Hardware-Acceptance-Checklist.md`, including 30 continuous records, measured divider safety, BME heater/gas validity, reboot identity and safe disconnect/reconnect behavior.
+- Targeted source fixes in this acceptance: removed the duplicate `bmeConversionDeadline` declaration in `firmware/esp32/IoTSenseLive.ino`; aligned the two authentication token unique-constraint names in `backend/app/models/entities.py` with migration 0002. No API, schema migration or unrelated frontend changes were made.
+- Firmware compile: **passed** for `esp32:esp32:esp32`; see compiler version, source hash and memory use above.
+- Firmware/frontend contracts: **34/34 passed**. Tests cover exact MQ raw values, structured BME units/validity, environmental readings preserved when gas is invalid, simulation isolation, serial framing and reboot identity.
+- Frontend production build: **passed** with live data mode; TypeScript check passed.
+- Read-only Arduino CLI discovery reported **No boards found**. No COM port was identified, no firmware was uploaded, and no physical readings were fabricated.
+
+**Phase 1 verdict: CONDITIONAL PASS (software).** Compilation and software checks pass. Full Phase 1 acceptance remains pending the physical checklist, including sensor identity, ADC divider voltage safety, 30 consecutive 10-second records, BME gas/heater validity, MQ warm-up/drift, reboot identity, and sensor disconnect/reconnect. Do not treat a successful compile as physical hardware evidence.

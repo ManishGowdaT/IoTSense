@@ -75,13 +75,16 @@ class User(TimestampMixin, Base):
 
 class UserSession(Base):
     __tablename__ = "user_sessions"
-    __table_args__ = (Index("ix_user_sessions_user_expires", "user_id", "expires_at"),)
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="user_sessions_token_hash_key"),
+        Index("ix_user_sessions_user_expires", "user_id", "expires_at"),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
-    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     csrf_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -93,13 +96,16 @@ class UserSession(Base):
 
 class PasswordResetToken(Base):
     __tablename__ = "password_reset_tokens"
-    __table_args__ = (Index("ix_password_reset_tokens_user_expires", "user_id", "expires_at"),)
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="password_reset_tokens_token_hash_key"),
+        Index("ix_password_reset_tokens_user_expires", "user_id", "expires_at"),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
-    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     purpose: Mapped[str] = mapped_column(String(24), nullable=False, default="password_reset")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

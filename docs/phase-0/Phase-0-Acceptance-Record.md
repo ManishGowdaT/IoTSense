@@ -1,7 +1,7 @@
 # Phase 0 acceptance record — 30 November 2026
 
 **Roadmap:** `docs/audits/IoTSense_Complete_Phase_Wise_Implementation_Plan.md` (the user-supplied 13-phase plan).  
-**Decision:** Software baseline documented. Final Phase 0 acceptance remains pending a fresh local PostgreSQL migration/readiness/API smoke. Phase 1 firmware work is recorded separately and does not close that gate.
+**Decision (updated 1 December 2026): PASS.** The PostgreSQL migration/readiness/API smoke gate is now verified against both the configured permanent database and a clean disposable database. The earlier 30 November blocked attempt below is retained as history; current evidence follows.
 
 ## Acceptance evidence
 
@@ -95,4 +95,29 @@ After recording results, stop only this disposable PostgreSQL cluster from the f
 ```powershell
 & "$pgBin\pg_ctl.exe" -D $cluster -m fast stop
 ```
+
+## Follow-up acceptance — 1 December 2026
+
+### Permanent PostgreSQL database
+
+- `backend/.env` resolved to the configured local PostgreSQL target (`iotsense` on `127.0.0.1:5432`); no process-level `DATABASE_URL` override was present. Credentials were not printed.
+- Connection/authentication succeeded as database role `iotsense` against PostgreSQL 18.6. The role had database CONNECT and schema USAGE/CREATE privileges.
+- Before migration, the only non-system schema was `public`; it contained no user tables or relations and no `alembic_version` row. The database therefore had no existing application data requiring backup. No database was reset or deleted.
+- Alembic applied revisions `0001_initial_schema` through `0004_in_app_notifications`. `alembic current` reported `0004_in_app_notifications (head)`. The database has all 20 model tables; `alembic check` reports no new operations. Required unique constraints and indexes were inspected.
+- A model metadata naming mismatch for the two token-hash unique constraints was corrected in `backend/app/models/entities.py` to match the names already created by migration 0002. No schema migration or data rewrite was needed; the follow-up Alembic check passed.
+
+### Clean database and API smoke
+
+- The previously initialized cluster at `output/phase0-pg-acceptance-20261130` was started on isolated port 55432. A fresh `iotsense_phase0_acceptance` database migrated through revision 0004 and passed `alembic check` with no drift. It was stopped after verification; its disposable test data remains isolated in that cluster.
+- With the permanent DB configured, FastAPI started and `GET /api/v1/health` and `GET /api/v1/ready` returned 200/`ok`; `/api/v1/openapi.json` returned 200 and unauthenticated `/api/v1/auth/me` returned the expected 401.
+- Against the disposable PostgreSQL DB, an isolated test account/workspace verified API readiness, login (200), authenticated `/auth/me`, organization-scoped washroom listing, CSRF-protected logout (204), and session rejection after logout (401). The temporary account/data were never written to the permanent DB.
+- The backend CSV export regression passed independently (1 passed). The full backend suite completed in 2.62 seconds: **43 passed, 1 skipped, 0 failed, 0 timed out** (19 subtests). The sole skip is the existing Redis integration test, whose explicit reason is `CI Redis service is not configured`; no test was manually skipped or weakened.
+
+### Frontend/browser and final gate
+
+- `npm test`: **34 passed, 0 skipped, 0 failed** (frontend and firmware source-contract tests). `npm run build` passed with `VITE_DATA_MODE=live` and the local backend origin; TypeScript and Vite completed successfully.
+- The integrated browser loaded `/app/dashboard` in live mode. Requests through the Vite proxy to `/api/v1/health` and `/api/v1/ready` returned `ok`. An authenticated browser session against the disposable DB rendered the isolated persisted workspace; sign-out returned to the sign-in form. The browser was then restored to the permanent DB and left on its sign-in screen, which is expected because that newly migrated database contains no provisioned user. The current live-mode sign-in baseline was captured inline in the Codex session; no screenshot file was added to the repository.
+- No secrets were printed or `.env` values changed. PostgreSQL data and the existing Docker volume were preserved.
+
+**Final Phase 0 verdict: PASS.** The roadmap's baseline, migration, schema, API readiness/smoke, frontend build and contract gates are verified. The optional Redis integration test remains skipped because no Redis test service is configured; it is explicitly reported above and is not a destructive or failed test.
 

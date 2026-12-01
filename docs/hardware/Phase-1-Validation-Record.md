@@ -2,6 +2,8 @@
 
 **Status:** Historical record, superseded for current Phase 1 implementation by `../phase-1/Implementation-Record.md` and `../phase-1/Hardware-Acceptance-Checklist.md`. Its earlier successful compile and 2-second sampling statements refer to an earlier firmware revision only. The current firmware compile attempt was blocked before compilation by the installed Windows ESP32 compiler reporting `Illegal System DLL Relocation`; no system-level changes were made. Physical validation remains pending.
 
+**1 December 2026 follow-up:** The current firmware subsequently compiled successfully for ESP32 Dev Module using the verified installed core/toolchain. The duplicate `bmeConversionDeadline` declaration was removed. See `../phase-1/Implementation-Record.md` for the exact source hash and memory use. No board was detected by read-only Arduino CLI discovery, and physical validation remains pending; the earlier blocked compile statement above records the prior attempt only.
+
 ## Bench configuration recorded from the project
 
 | Part | Configuration |

@@ -179,7 +179,6 @@ struct BmeReading {
 };
 BmeReading pendingBme{};
 bool samplePending = false;
-uint32_t bmeConversionDeadline = 0;
 
 const char* mqQuality(const MqReading& reading) {
   return reading.raw > 0 && reading.raw < 4095 ? "valid" : "invalid";
