@@ -52,6 +52,7 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
             timezone="UTC",
             status="active",
         )
+        self.facility_id = facility.id
         washroom = Washroom(
             id=uuid4(),
             facility_id=facility.id,
@@ -87,6 +88,17 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
             calibration_metadata={},
         )
         self.mq135_sensor_id = mq135_sensor.id
+        bme_sensor = Sensor(
+            id=uuid4(),
+            device_id=self.device.id,
+            sensor_key="bme680",
+            model="test",
+            sensor_type="BME680",
+            status="unverified",
+            interface_metadata={},
+            calibration_metadata={},
+        )
+        self.bme_sensor_id = bme_sensor.id
         self.session.add_all(
             [
                 organization,
@@ -95,6 +107,7 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
                 self.device,
                 sensor,
                 mq135_sensor,
+                bme_sensor,
                 self.notification_recipient,
             ]
         )
@@ -312,6 +325,112 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
         self.assertEqual(
             linked_reading.quality, "uncalibrated"
         )  # source evidence is never rewritten
+
+    def test_paper_fusion_persists_four_channel_score_and_weighted_contributions(self):
+        approval = {
+            "status": "approved",
+            "approved_by": "integration-test-reviewer",
+            "approved_at": datetime.now(UTC).isoformat(),
+        }
+        site_calibration = {
+            "version": "site-calibration-test-v1",
+            "site_id": str(self.facility_id),
+            "approval": approval,
+        }
+        self.session.get(Sensor, self.mq135_sensor_id).calibration_metadata = {
+            "phase5_fusion": {
+                **site_calibration,
+                "channels": {
+                    "relative_index": {
+                        "clean_reference": 10,
+                        "concern_reference": 50,
+                        "dataset_sha256": "a" * 64,
+                    }
+                },
+            }
+        }
+        self.session.get(Sensor, self.bme_sensor_id).calibration_metadata = {
+            "phase5_fusion": {
+                **site_calibration,
+                "channels": {
+                    "gas_resistance_ohm": {
+                        "clean_reference": 100_000,
+                        "concern_reference": 50_000,
+                        "dataset_sha256": "b" * 64,
+                    },
+                    "relative_humidity_pct": {
+                        "clean_reference": 40,
+                        "concern_reference": 80,
+                        "dataset_sha256": "c" * 64,
+                    },
+                    "temperature_c": {
+                        "clean_reference": 20,
+                        "concern_reference": 30,
+                        "dataset_sha256": "d" * 64,
+                    },
+                },
+            }
+        }
+        score_settings = Settings(
+            _env_file=None,
+            hygiene_score_engine="paper-fusion-v1",
+            hygiene_score_clean_min=80,
+            hygiene_score_moderate_min=50,
+            hygiene_score_bands_version="bands-test-v1",
+            hygiene_score_approved_by="integration-test-reviewer",
+        )
+        with patch("app.services.scoring.get_settings", return_value=score_settings):
+            for sequence in range(3):
+                payload = TelemetryRequest(
+                    sequence=sequence,
+                    observed_at=datetime.now(UTC),
+                    firmware_version="phase5-test",
+                    observations=[
+                        TelemetryObservation(
+                            sensor_key="mq135", metric="relative_index", value=30,
+                            unit="1", quality="uncalibrated",
+                        ),
+                        TelemetryObservation(
+                            sensor_key="bme680", metric="gas_resistance_ohm", value=75_000,
+                            unit="Ohm", quality="valid",
+                            metadata={"gas_valid": True, "heater_stable": True},
+                        ),
+                        TelemetryObservation(
+                            sensor_key="bme680", metric="relative_humidity_pct", value=60,
+                            unit="%", quality="valid",
+                        ),
+                        TelemetryObservation(
+                            sensor_key="bme680", metric="temperature_c", value=25,
+                            unit="Cel", quality="valid",
+                        ),
+                    ],
+                )
+                _accept_telemetry(payload, self.key, self.session)
+
+        score = self.session.scalar(
+            select(HygieneScore)
+            .where(HygieneScore.washroom_id == self.device.washroom_id)
+            .order_by(HygieneScore.calculated_at.desc())
+        )
+        self.assertEqual(score.value, 50)
+        self.assertEqual(score.classification, "moderate")
+        self.assertEqual(score.quality, "valid")
+        self.assertTrue(score.algorithm_version.startswith("paper-fusion-v1:"))
+        self.assertTrue(any("weighted contribution" in line for line in score.explanation))
+        inputs = list(
+            self.session.scalars(select(ScoreInput).where(ScoreInput.hygiene_score_id == score.id))
+        )
+        self.assertEqual(len(inputs), 12)
+        self.assertAlmostEqual(sum(float(item.weight) for item in inputs), 1.0)
+        self.assertAlmostEqual(sum(float(item.contribution) for item in inputs), 50.0)
+        mq_reading = self.session.scalar(
+            select(SensorReading).where(
+                SensorReading.sensor_key == "mq135",
+                SensorReading.metric == "relative_index",
+            ).order_by(SensorReading.observed_at.desc())
+        )
+        self.assertEqual(mq_reading.quality, "uncalibrated")
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(Incident)), 0)
 
     def test_approved_alert_candidate_persists_one_incident_and_deduplicates(self):
         sensor = self.session.get(Sensor, self.mq135_sensor_id)

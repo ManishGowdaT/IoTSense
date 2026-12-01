@@ -1,4 +1,6 @@
-# IoTSense Phase 5 Progress — Incidents and Cleaning Lifecycle
+# Historical IoTSense Phase 5 Progress — Incidents and Cleaning Lifecycle
+
+> Historical numbering from the earlier roadmap. The active roadmap is `docs/audits/IoTSense_Complete_Phase_Wise_Implementation_Plan.md`; its Phase 5 is Hygiene Fusion and Explanations. This document records earlier incident/cleaning work and is not the active Phase 5 acceptance record.
 
 ## Implemented
 

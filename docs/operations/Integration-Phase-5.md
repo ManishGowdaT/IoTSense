@@ -1,4 +1,6 @@
-# Integration Phase 5 — incidents and cleaning operations
+# Historical Integration Phase 5 — incidents and cleaning operations
+
+> This document uses the earlier roadmap numbering. Under the active roadmap (`docs/audits/IoTSense_Complete_Phase_Wise_Implementation_Plan.md`), this work maps to later alert and cleaning phases. Active Phase 5 implementation is recorded in `docs/phase-5/Implementation-Record.md`.
 
 The integrated workspace supports scoped incident acknowledgement/resolution, task creation linked to an incident, maintenance staff assignment and start/complete/cancel actions. Task rows display the persisted event timeline, notes and linked incident identity.
 

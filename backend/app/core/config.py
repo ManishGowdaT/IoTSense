@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
@@ -36,6 +37,7 @@ class Settings(BaseSettings):
     hygiene_score_moderate_min: int | None = None
     hygiene_score_bands_version: str | None = Field(default=None, max_length=48)
     hygiene_score_approved_by: str | None = Field(default=None, max_length=120)
+    hygiene_score_engine: Literal["hygiene-v1", "paper-fusion-v1"] = "hygiene-v1"
     hygiene_score_stale_after_seconds: int = Field(default=300, ge=1, le=86_400)
     cors_origins: list[str] = Field(default_factory=list)
     allowed_hosts: list[str] = Field(default_factory=list)

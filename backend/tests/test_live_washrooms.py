@@ -4,13 +4,23 @@ from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.api.dashboard import dashboard_summary
 from app.api.washrooms import get_washroom_history, live_washrooms
 from app.db.base import Base
-from app.models import Device, Facility, HygieneScore, Incident, Organization, SensorReading, TelemetryEvent, Washroom
+from app.models import (
+    Device,
+    Facility,
+    HygieneScore,
+    Incident,
+    Organization,
+    ScoreInput,
+    SensorReading,
+    TelemetryEvent,
+    Washroom,
+)
 
 
 class LiveWashroomReadTests(unittest.TestCase):
@@ -41,7 +51,8 @@ class LiveWashroomReadTests(unittest.TestCase):
         self.other_room_id = other_room.id
         other_incident = Incident(id=uuid4(), washroom_id=other_room.id, incident_type="sample", title="Other tenant incident",
                                   severity="low", status="open", opened_at=datetime.now(UTC), source_mode="sample")
-        self.db.add_all([org, facility, room, device, event, reading, score, incident, other_org, other_facility, other_room, other_incident])
+        self.db.add_all([org, facility, room, device, event, reading, score, incident,
+                         other_org, other_facility, other_room, other_incident])
         self.db.commit()
 
     def tearDown(self):
@@ -59,6 +70,30 @@ class LiveWashroomReadTests(unittest.TestCase):
         self.assertEqual(room["latest"]["readings"][0]["value"], 738.0)
         self.assertEqual(room["latest"]["readings"][0]["quality"], "uncalibrated")
         self.assertEqual(room["hygiene_score"]["value"], 74)
+
+    def test_snapshot_exposes_grouped_score_channel_contributions(self):
+        score = self.db.scalar(select(HygieneScore).where(HygieneScore.washroom_id == self.room_id))
+        reading = SensorReading(
+            id=uuid4(), telemetry_event_id=self.event_id, sensor_id=None, sensor_key="mq135",
+            metric="relative_index", raw_value=Decimal("30"), normalized_value=None,
+            unit="1", quality="uncalibrated", observed_at=score.calculated_at, metadata_json={},
+        )
+        self.db.add(reading)
+        self.db.flush()
+        self.db.add(ScoreInput(
+            id=uuid4(), hygiene_score_id=score.id, sensor_reading_id=reading.id,
+            contribution=Decimal("20"), weight=Decimal("0.4"),
+            explanation="mq135.relative_index test contribution",
+        ))
+        self.db.commit()
+
+        result = live_washrooms(self.db, self.auth(self.org_id))
+        channel = result["items"][0]["hygiene_score"]["channel_contributions"][0]
+        self.assertEqual(channel["sensor_key"], "mq135")
+        self.assertEqual(channel["metric"], "relative_index")
+        self.assertAlmostEqual(channel["weight"], 0.4)
+        self.assertAlmostEqual(channel["normalized_risk"], 50)
+        self.assertEqual(channel["sample_count"], 1)
 
     def test_super_admin_can_view_multiple_organizations(self):
         result = live_washrooms(self.db, self.auth(None, "super_admin"))

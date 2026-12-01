@@ -11,7 +11,16 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import AuthContext, get_auth_context
 from app.db.session import get_db
-from app.models import Device, Facility, HygieneScore, Sensor, SensorReading, TelemetryEvent, Washroom
+from app.models import (
+    Device,
+    Facility,
+    HygieneScore,
+    ScoreInput,
+    Sensor,
+    SensorReading,
+    TelemetryEvent,
+    Washroom,
+)
 
 router = APIRouter(prefix="/api/v1/washrooms", tags=["Washrooms"])
 
@@ -102,6 +111,46 @@ def live_washrooms(db: Session, auth: AuthContext, facility_id: UUID | None = No
             .order_by(HygieneScore.calculated_at.desc())
             .limit(1)
         )
+        channel_contributions: list[dict[str, Any]] = []
+        if score is not None:
+            contribution_rows = db.execute(
+                select(
+                    SensorReading.sensor_key,
+                    SensorReading.metric,
+                    SensorReading.unit,
+                    func.sum(ScoreInput.contribution),
+                    func.sum(ScoreInput.weight),
+                    func.count(ScoreInput.id),
+                )
+                .join(ScoreInput, ScoreInput.sensor_reading_id == SensorReading.id)
+                .where(
+                    ScoreInput.hygiene_score_id == score.id,
+                    ScoreInput.contribution.is_not(None),
+                    ScoreInput.weight.is_not(None),
+                )
+                .group_by(SensorReading.sensor_key, SensorReading.metric, SensorReading.unit)
+                .order_by(SensorReading.sensor_key, SensorReading.metric)
+            ).all()
+            channel_contributions = [
+                {
+                    "sensor_key": sensor_key,
+                    "metric": metric,
+                    "unit": unit,
+                    "weight": float(weight),
+                    "weighted_contamination_points": float(contribution),
+                    "normalized_risk": float(contribution / weight),
+                    "sample_count": sample_count,
+                }
+                for (
+                    sensor_key,
+                    metric,
+                    unit,
+                    contribution,
+                    weight,
+                    sample_count,
+                ) in contribution_rows
+                if contribution is not None and weight is not None and weight != 0
+            ]
         items.append({
             "washroom_id": str(room.id),
             "name": room.name,
@@ -117,6 +166,7 @@ def live_washrooms(db: Session, auth: AuthContext, facility_id: UUID | None = No
                 "source_mode": score.source_mode,
                 "calculated_at": score.calculated_at,
                 "explanation": score.explanation,
+                "channel_contributions": channel_contributions,
             },
         })
     return {"items": items, "generated_at": datetime.now(UTC)}
