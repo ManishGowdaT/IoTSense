@@ -75,3 +75,39 @@ test('telemetry exposes identities, version, unsynchronized clock, unit-tagged v
  assert.ok(firmware.includes('uncalibrated'));
   assert.ok(firmware.includes('bme680_simulated'));
 });
+
+test('direct transport requires HTTPS with verified CA trust and a configured device key', () => {
+  assert.match(firmware, /strncmp\(IOTSENSE_API_ORIGIN, "https:\/\/", 8\)/);
+  assert.ok(firmware.includes('client.setCACert(IOTSENSE_TLS_ROOT_CA)'));
+  assert.ok(firmware.includes('HTTPC_DISABLE_FOLLOW_REDIRECTS'));
+  assert.ok(!firmware.includes('setInsecure('));
+  assert.ok(firmware.includes('X-Device-Key'));
+  assert.ok(firmware.includes('/api/v1/telemetry'));
+  assert.ok(firmware.includes('strstr(IOTSENSE_API_ORIGIN, "example.com") == nullptr'));
+  assert.ok(firmware.includes('strstr(IOTSENSE_TLS_ROOT_CA, "REPLACE_WITH_") == nullptr'));
+  assert.ok(firmware.includes('configTime(0, 0, "pool.ntp.org", "time.google.com")'));
+  assert.ok(firmware.includes('[NETWORK] UTC clock synchronized.'));
+  assert.ok(firmware.includes('[NETWORK] Authenticated API sequence baseline initialized.'));
+});
+
+test('direct transport keeps an ordered bounded persistent outbox across reboot and outages', () => {
+  assert.match(firmware, /OUTBOX_SLOTS\s*=\s*8/);
+  assert.ok(firmware.includes('Preferences networkPrefs'));
+  assert.ok(firmware.includes('networkPrefs.putString(key, record)'));
+  assert.ok(firmware.includes('networkPrefs.putULong("netseq", sequence + 1)'));
+  assert.ok(firmware.includes('oldestQueuedRecord'));
+  assert.ok(firmware.includes('acknowledgeQueuedRecord(slot, record)'));
+  assert.ok(firmware.includes('Telemetry sequence %lu retained after HTTP %d'));
+  assert.ok(firmware.includes('time(nullptr) >= 1704067200 && networkSequenceInitialized()'));
+});
+
+test('direct HTTPS payload uses real raw ADC and BME values with explicit invalid states', () => {
+  for (const marker of [
+    'appendObservation(payload, first, "mq135", "analog_raw", String(mq135.raw)',
+    'appendObservation(payload, first, "mq3", "analog_raw", String(mq3.raw)',
+    'mqApiQuality(mq135)', 'mqApiQuality(mq3)',
+    '"temperature_c"', '"relative_humidity_pct"', '"pressure_pa"', '"gas_resistance_ohm"',
+    'bmeRead.environmentQuality', 'bmeRead.gasQuality',
+  ]) assert.ok(firmware.includes(marker), `Missing HTTPS telemetry mapping ${marker}`);
+  assert.ok(firmware.includes('xTaskCreatePinnedToCore(networkTask'));
+});

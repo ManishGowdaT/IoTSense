@@ -1,0 +1,22 @@
+#pragma once
+
+// Copy this file to IoTSenseNetworkConfig.h and fill it locally.
+// The real header is ignored by Git. Never commit Wi-Fi passwords or device keys.
+#define IOTSENSE_WIFI_SSID "your-2.4GHz-wifi-name"
+#define IOTSENSE_WIFI_PASSWORD "your-wifi-password"
+
+// HTTPS origin only; the firmware appends /api/v1/telemetry.
+// A public cloud API or a LAN-reachable HTTPS API is required. localhost will
+// point at the ESP32 itself and cannot reach a development computer.
+#define IOTSENSE_API_ORIGIN "https://api.example.com"
+
+// Paste the PEM CA certificate that validates the API's TLS certificate.
+// Do not use setInsecure() or disable certificate validation.
+#define IOTSENSE_TLS_ROOT_CA R"CERT(
+-----BEGIN CERTIFICATE-----
+REPLACE_WITH_THE_CA_CERTIFICATE_FOR_YOUR_API
+-----END CERTIFICATE-----
+)CERT"
+
+// Paste the device credential returned once when provisioning this ESP32.
+#define IOTSENSE_DEVICE_KEY "replace-with-provisioned-device-key"

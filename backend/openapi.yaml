@@ -1048,7 +1048,7 @@ components:
         metric:
           type: string
           enum: [temperature_c, relative_humidity_pct, pressure_pa, gas_resistance_ohm, analog_raw, pin_voltage_v, relative_index]
-        value: { type: [number, 'null'], description: Null is allowed only when quality is missing. Ppm is not supported in v1 for MQ sensors. }
+        value: { type: [number, 'null'], description: Null is allowed for missing or other non-valid quality states; quality valid requires a numeric value. Ppm is not supported in v1 for MQ sensors. }
         unit:
           type: string
           minLength: 1

@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 secrets/
+firmware/esp32/IoTSenseNetworkConfig.h
 
 # Python
 __pycache__/

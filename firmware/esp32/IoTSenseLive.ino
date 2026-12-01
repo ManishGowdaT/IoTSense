@@ -4,9 +4,24 @@
 #include <Adafruit_Sensor.h>
 #include <Adafruit_BME680.h>
 #include <esp_system.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <time.h>
 
-// IoTSense USB-only sensor validation firmware.
-// No Wi-Fi, network, database, or simulated readings are used in this sketch.
+#if __has_include("IoTSenseNetworkConfig.h")
+#include "IoTSenseNetworkConfig.h"
+#else
+#define IOTSENSE_WIFI_SSID ""
+#define IOTSENSE_WIFI_PASSWORD ""
+#define IOTSENSE_API_ORIGIN ""
+#define IOTSENSE_DEVICE_KEY ""
+#define IOTSENSE_TLS_ROOT_CA ""
+#endif
+
+// USB diagnostics remain available. Direct telemetry is enabled only when a
+// private IoTSenseNetworkConfig.h supplies Wi-Fi, API, key and CA settings.
 
 namespace Config {
 constexpr uint32_t SERIAL_BAUD = 115200;
@@ -30,6 +45,11 @@ constexpr uint8_t ADC_AVERAGE_SAMPLES = 16;
 constexpr float ADC_MAX = 4095.0f;
 constexpr float ADC_REFERENCE_VOLTAGE = 3.3f;
 constexpr float MQ_DIVIDER_RATIO = (10.0f + 18.0f) / 18.0f;
+constexpr uint8_t OUTBOX_SLOTS = 8;
+constexpr uint32_t HTTPS_TIMEOUT_MS = 4000;
+constexpr uint32_t WIFI_RETRY_MS = 8000;
+constexpr uint32_t NTP_RETRY_MS = 1000;
+constexpr uint32_t API_RETRY_MAX_MS = 60000;
 }  // namespace Config
 
 // Keep at zero until compared with a trusted temperature reference.
@@ -45,6 +65,9 @@ uint32_t nextBmeRetryAt = 0;
 uint8_t bmeInitAttempts = 0;
 bool bmeRetryScheduled = false;
 uint32_t bmeConversionDeadline = 0;
+Preferences networkPrefs;
+SemaphoreHandle_t networkPrefsMutex = nullptr;
+volatile bool networkTransportReady = false;
 
 struct MqReading {
   int raw;
@@ -179,6 +202,364 @@ struct BmeReading {
 };
 BmeReading pendingBme{};
 bool samplePending = false;
+const char* mqQuality(const MqReading& reading);
+
+const char* mqApiQuality(const MqReading& reading) {
+  return strcmp(mqQuality(reading), "valid") == 0 ? "uncalibrated" : "invalid";
+}
+
+bool networkConfigurationPresent() {
+  const char* originPath = strncmp(IOTSENSE_API_ORIGIN, "https://", 8) == 0
+      ? strchr(IOTSENSE_API_ORIGIN + 8, '/') : nullptr;
+  return strlen(IOTSENSE_WIFI_SSID) > 0 && strlen(IOTSENSE_WIFI_PASSWORD) > 0
+      && strncmp(IOTSENSE_API_ORIGIN, "https://", 8) == 0
+      && originPath == nullptr && strchr(IOTSENSE_API_ORIGIN, '?') == nullptr
+      && strchr(IOTSENSE_API_ORIGIN, '#') == nullptr
+      && strstr(IOTSENSE_WIFI_SSID, "your-") == nullptr
+      && strstr(IOTSENSE_API_ORIGIN, "example.com") == nullptr
+      && strlen(IOTSENSE_DEVICE_KEY) >= 32 && strlen(IOTSENSE_DEVICE_KEY) <= 256
+      && strstr(IOTSENSE_DEVICE_KEY, "replace-") == nullptr
+      && strlen(IOTSENSE_TLS_ROOT_CA) > 0
+      && strstr(IOTSENSE_TLS_ROOT_CA, "REPLACE_WITH_") == nullptr;
+}
+
+bool networkSequenceInitialized() {
+  if (networkPrefsMutex == nullptr || xSemaphoreTake(networkPrefsMutex, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+  const bool initialized = networkPrefs.getBool("seqinit", false);
+  xSemaphoreGive(networkPrefsMutex);
+  return initialized;
+}
+
+void makeQueueKey(uint8_t slot, char* key, size_t capacity) {
+  snprintf(key, capacity, "q%02u", slot);
+}
+
+bool parseQueuedSequence(const String& record, uint32_t& sequence) {
+  const int separator = record.indexOf('\n');
+  if (separator <= 0) return false;
+  const String prefix = record.substring(0, separator);
+  char* end = nullptr;
+  const unsigned long parsed = strtoul(prefix.c_str(), &end, 10);
+  if (end == prefix.c_str() || *end != '\0' || parsed > 2147483647UL) return false;
+  sequence = static_cast<uint32_t>(parsed);
+  return true;
+}
+
+void recoverNetworkSequence() {
+  if (networkPrefsMutex == nullptr || xSemaphoreTake(networkPrefsMutex, pdMS_TO_TICKS(250)) != pdTRUE) return;
+  uint32_t next = networkPrefs.getULong("netseq", 0);
+  for (uint8_t slot = 0; slot < Config::OUTBOX_SLOTS; ++slot) {
+    char key[5];
+    makeQueueKey(slot, key, sizeof(key));
+    uint32_t queuedSequence = 0;
+    const String queued = networkPrefs.getString(key, "");
+    if (parseQueuedSequence(queued, queuedSequence) && queuedSequence >= next) next = queuedSequence + 1;
+  }
+  if (next <= 2147483647UL) networkPrefs.putULong("netseq", next);
+  xSemaphoreGive(networkPrefsMutex);
+}
+
+bool formatUtcTimestamp(char* output, size_t capacity) {
+  const time_t now = time(nullptr);
+  if (now < 1704067200) return false;  // Require a synchronized clock (2024-01-01+).
+  struct tm utc{};
+  if (gmtime_r(&now, &utc) == nullptr) return false;
+  return strftime(output, capacity, "%Y-%m-%dT%H:%M:%SZ", &utc) > 0;
+}
+
+void appendObservation(String& payload, bool& first, const char* sensorKey, const char* metric,
+                       const String& value, const char* unit, const char* quality,
+                       uint32_t sourceSequence, uint32_t uptimeMs) {
+  if (!first) payload += ',';
+  first = false;
+  payload += "{\"sensor_key\":\"";
+  payload += sensorKey;
+  payload += "\",\"metric\":\"";
+  payload += metric;
+  payload += "\",\"value\":";
+  payload += value;
+  payload += ",\"unit\":\"";
+  payload += unit;
+  payload += "\",\"quality\":\"";
+  payload += quality;
+  payload += "\",\"metadata\":{\"boot_id\":\"";
+  payload += bootId;
+  payload += "\",\"clock_status\":\"synchronized\"";
+  payload += ",\"device_sequence\":";
+  payload += String(sourceSequence);
+  payload += ",\"uptime_ms\":";
+  payload += String(uptimeMs);
+  payload += "}}";
+}
+
+String makeApiTelemetry(uint32_t apiSequence, uint32_t sourceSequence, uint32_t uptimeMs,
+                        const MqReading& mq135, const MqReading& mq3, const BmeReading& bmeRead) {
+  char timestamp[32];
+  if (!formatUtcTimestamp(timestamp, sizeof(timestamp))) return String();
+  String payload;
+  payload.reserve(1500);
+  payload = "{\"sequence\":";
+  payload += String(apiSequence);
+  payload += ",\"observed_at\":\"";
+  payload += timestamp;
+  payload += "\",\"firmware_version\":\"";
+  payload += Config::FIRMWARE_VERSION;
+  payload += "\",\"observations\":[";
+  bool first = true;
+  appendObservation(payload, first, "mq135", "analog_raw", String(mq135.raw), "count",
+                    mqApiQuality(mq135), sourceSequence, uptimeMs);
+  appendObservation(payload, first, "mq3", "analog_raw", String(mq3.raw), "count",
+                    mqApiQuality(mq3), sourceSequence, uptimeMs);
+  appendObservation(payload, first, "bme680", "temperature_c",
+                    bmeRead.environmentValid ? String(bmeRead.temperatureC, 2) : "null", "Cel",
+                    bmeRead.environmentQuality, sourceSequence, uptimeMs);
+  appendObservation(payload, first, "bme680", "relative_humidity_pct",
+                    bmeRead.environmentValid ? String(bmeRead.humidityPct, 2) : "null", "%",
+                    bmeRead.environmentQuality, sourceSequence, uptimeMs);
+  appendObservation(payload, first, "bme680", "pressure_pa",
+                    bmeRead.environmentValid ? String(bmeRead.pressurePa) : "null", "Pa",
+                    bmeRead.environmentQuality, sourceSequence, uptimeMs);
+  appendObservation(payload, first, "bme680", "gas_resistance_ohm",
+                    bmeRead.gasValid ? String(bmeRead.gasResistanceOhm) : "null", "Ohm",
+                    bmeRead.gasQuality, sourceSequence, uptimeMs);
+  payload += "]}";
+  return payload;
+}
+
+bool enqueueNetworkTelemetry(uint32_t sourceSequence, uint32_t uptimeMs,
+                             const MqReading& mq135, const MqReading& mq3,
+                             const BmeReading& bmeRead) {
+  if (!networkTransportReady || networkPrefsMutex == nullptr
+      || xSemaphoreTake(networkPrefsMutex, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+  int freeSlot = -1;
+  for (uint8_t slot = 0; slot < Config::OUTBOX_SLOTS; ++slot) {
+    char key[5];
+    makeQueueKey(slot, key, sizeof(key));
+    if (!networkPrefs.isKey(key)) { freeSlot = slot; break; }
+  }
+  const uint32_t sequence = networkPrefs.getULong("netseq", 0);
+  if (freeSlot < 0 || sequence > 2147483647UL) {
+    xSemaphoreGive(networkPrefsMutex);
+    return false;
+  }
+  const String payload = makeApiTelemetry(sequence, sourceSequence, uptimeMs, mq135, mq3, bmeRead);
+  if (payload.length() == 0) {
+    xSemaphoreGive(networkPrefsMutex);
+    return false;
+  }
+  char key[5];
+  makeQueueKey(static_cast<uint8_t>(freeSlot), key, sizeof(key));
+  const String record = String(sequence) + '\n' + payload;
+  const size_t written = networkPrefs.putString(key, record);
+  if (written != record.length()) {
+    networkPrefs.remove(key);
+    xSemaphoreGive(networkPrefsMutex);
+    return false;
+  }
+  networkPrefs.putULong("netseq", sequence + 1);
+  xSemaphoreGive(networkPrefsMutex);
+  return true;
+}
+
+bool oldestQueuedRecord(uint8_t& outSlot, uint32_t& outSequence, String& outRecord) {
+  if (networkPrefsMutex == nullptr || xSemaphoreTake(networkPrefsMutex, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+  bool found = false;
+  uint32_t oldest = 2147483647UL;
+  for (uint8_t slot = 0; slot < Config::OUTBOX_SLOTS; ++slot) {
+    char key[5];
+    makeQueueKey(slot, key, sizeof(key));
+    const String record = networkPrefs.getString(key, "");
+    uint32_t sequence = 0;
+    if (parseQueuedSequence(record, sequence) && (!found || sequence < oldest)) {
+      found = true;
+      oldest = sequence;
+      outSlot = slot;
+      outSequence = sequence;
+      outRecord = record;
+    }
+  }
+  xSemaphoreGive(networkPrefsMutex);
+  return found;
+}
+
+void acknowledgeQueuedRecord(uint8_t slot, const String& expectedRecord) {
+  if (networkPrefsMutex == nullptr || xSemaphoreTake(networkPrefsMutex, pdMS_TO_TICKS(250)) != pdTRUE) return;
+  char key[5];
+  makeQueueKey(slot, key, sizeof(key));
+  if (networkPrefs.getString(key, "") == expectedRecord) networkPrefs.remove(key);
+  xSemaphoreGive(networkPrefsMutex);
+}
+
+bool httpsRequest(HTTPClient& http, WiFiClientSecure& client, const String& url) {
+  client.setCACert(IOTSENSE_TLS_ROOT_CA);
+  http.setTimeout(Config::HTTPS_TIMEOUT_MS);
+  http.setReuse(false);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  return http.begin(client, url);
+}
+
+bool readApiSequenceBaseline(uint32_t& nextSequence) {
+  WiFiClientSecure client;
+  HTTPClient http;
+  if (!httpsRequest(http, client, String(IOTSENSE_API_ORIGIN) + "/api/v1/telemetry/sequence")) return false;
+  http.addHeader("X-Device-Key", IOTSENSE_DEVICE_KEY);
+  http.addHeader("Accept", "application/json");
+  const int code = http.GET();
+  const String body = code == HTTP_CODE_OK ? http.getString() : String();
+  http.end();
+  if (code != HTTP_CODE_OK) return false;
+  const int field = body.indexOf("\"latest_sequence\"");
+  const int colon = field < 0 ? -1 : body.indexOf(':', field);
+  if (colon < 0) return false;
+  int end = body.indexOf(',', colon + 1);
+  if (end < 0) end = body.indexOf('}', colon + 1);
+  if (end < 0) return false;
+  String value = body.substring(colon + 1, end);
+  value.trim();
+  int64_t latest = -1;
+  if (value != "null") {
+    char* parseEnd = nullptr;
+    latest = strtoll(value.c_str(), &parseEnd, 10);
+    if (parseEnd == value.c_str() || *parseEnd != '\0' || latest < 0 || latest >= 2147483647LL) return false;
+  }
+  nextSequence = static_cast<uint32_t>(latest + 1);
+  return true;
+}
+
+bool initializeNetworkSequence() {
+  if (networkPrefsMutex == nullptr || xSemaphoreTake(networkPrefsMutex, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+  const bool initialized = networkPrefs.getBool("seqinit", false);
+  xSemaphoreGive(networkPrefsMutex);
+  if (initialized) return true;
+  uint32_t nextSequence = 0;
+  if (!readApiSequenceBaseline(nextSequence)) return false;
+  if (networkPrefsMutex == nullptr || xSemaphoreTake(networkPrefsMutex, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+  uint32_t highestQueued = 0;
+  bool hasQueued = false;
+  for (uint8_t slot = 0; slot < Config::OUTBOX_SLOTS; ++slot) {
+    char key[5];
+    makeQueueKey(slot, key, sizeof(key));
+    uint32_t queuedSequence = 0;
+    if (parseQueuedSequence(networkPrefs.getString(key, ""), queuedSequence)) {
+      if (!hasQueued || queuedSequence > highestQueued) highestQueued = queuedSequence;
+      hasQueued = true;
+    }
+  }
+  if (hasQueued && highestQueued >= nextSequence) nextSequence = highestQueued + 1;
+  networkPrefs.putULong("netseq", nextSequence);
+  networkPrefs.putBool("seqinit", true);
+  xSemaphoreGive(networkPrefsMutex);
+  recoverNetworkSequence();
+  return true;
+}
+
+int postQueuedRecord(const String& record) {
+  const int separator = record.indexOf('\n');
+  if (separator < 0) return -1;
+  const String payload = record.substring(separator + 1);
+  WiFiClientSecure client;
+  HTTPClient http;
+  if (!httpsRequest(http, client, String(IOTSENSE_API_ORIGIN) + "/api/v1/telemetry")) return -1;
+  http.addHeader("X-Device-Key", IOTSENSE_DEVICE_KEY);
+  http.addHeader("Accept", "application/json");
+  http.addHeader("Content-Type", "application/json");
+  const int code = http.POST(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
+  http.end();
+  return code;
+}
+
+void networkTask(void*) {
+  networkPrefs.begin("iotsense", false);
+  recoverNetworkSequence();
+  bool wifiStarted = false;
+  bool ntpConfigured = false;
+  bool clockWasSynchronized = false;
+  uint32_t nextWifiAttempt = 0;
+  uint32_t nextSequenceAttempt = 0;
+  uint32_t retryDelay = 1000;
+  uint32_t nextPostAttempt = 0;
+  for (;;) {
+    if (!networkConfigurationPresent()) {
+      networkTransportReady = false;
+      vTaskDelay(pdMS_TO_TICKS(10000));
+      continue;
+    }
+    const uint32_t now = millis();
+    if (WiFi.status() != WL_CONNECTED) {
+      // Keep persisting new frames during an outage once UTC and the API
+      // sequence baseline were established in an earlier connection.
+      networkTransportReady = time(nullptr) >= 1704067200 && networkSequenceInitialized();
+      if (!wifiStarted || static_cast<int32_t>(now - nextWifiAttempt) >= 0) {
+        WiFi.mode(WIFI_STA);
+        WiFi.setAutoReconnect(true);
+        WiFi.begin(IOTSENSE_WIFI_SSID, IOTSENSE_WIFI_PASSWORD);
+        wifiStarted = true;
+        nextWifiAttempt = now + Config::WIFI_RETRY_MS;
+        Serial.println("[NETWORK] Wi-Fi connection attempt started.");
+      }
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+    if (!ntpConfigured) {
+      configTime(0, 0, "pool.ntp.org", "time.google.com");
+      ntpConfigured = true;
+      Serial.println("[NETWORK] SNTP clock synchronization started.");
+    }
+    if (time(nullptr) < 1704067200) {
+      networkTransportReady = false;
+      vTaskDelay(pdMS_TO_TICKS(Config::NTP_RETRY_MS));
+      continue;
+    }
+    if (!clockWasSynchronized) {
+      clockWasSynchronized = true;
+      Serial.println("[NETWORK] UTC clock synchronized.");
+    }
+    if (!networkSequenceInitialized()) {
+      if (static_cast<int32_t>(now - nextSequenceAttempt) < 0) {
+        networkTransportReady = false;
+        vTaskDelay(pdMS_TO_TICKS(250));
+        continue;
+      }
+      if (!initializeNetworkSequence()) {
+        networkTransportReady = false;
+        nextSequenceAttempt = millis() + retryDelay;
+        Serial.printf("[NETWORK] API sequence baseline unavailable; retry in %lu ms.\n",
+                      static_cast<unsigned long>(retryDelay));
+        retryDelay = min(retryDelay * 2, Config::API_RETRY_MAX_MS);
+        vTaskDelay(pdMS_TO_TICKS(250));
+        continue;
+      }
+      retryDelay = 1000;
+      Serial.println("[NETWORK] Authenticated API sequence baseline initialized.");
+    }
+    networkTransportReady = true;
+    uint8_t slot = 0;
+    uint32_t sequence = 0;
+    String record;
+    if (!oldestQueuedRecord(slot, sequence, record)) {
+      retryDelay = 1000;
+      vTaskDelay(pdMS_TO_TICKS(250));
+      continue;
+    }
+    if (static_cast<int32_t>(now - nextPostAttempt) < 0) {
+      vTaskDelay(pdMS_TO_TICKS(250));
+      continue;
+    }
+    const int responseCode = postQueuedRecord(record);
+    if (responseCode == HTTP_CODE_ACCEPTED) {
+      acknowledgeQueuedRecord(slot, record);
+      retryDelay = 1000;
+      nextPostAttempt = millis();
+      Serial.printf("[NETWORK] Telemetry sequence %lu acknowledged by API.\n", static_cast<unsigned long>(sequence));
+    } else {
+      nextPostAttempt = millis() + retryDelay;
+      Serial.printf("[NETWORK] Telemetry sequence %lu retained after HTTP %d; retry in %lu ms.\n",
+                    static_cast<unsigned long>(sequence), responseCode, static_cast<unsigned long>(retryDelay));
+      retryDelay = min(retryDelay * 2, Config::API_RETRY_MAX_MS);
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}
 
 const char* mqQuality(const MqReading& reading) {
   return reading.raw > 0 && reading.raw < 4095 ? "valid" : "invalid";
@@ -188,10 +569,13 @@ void emitTelemetry() {
   const MqReading& mq135 = pendingMq135;
   const MqReading& mq3 = pendingMq3;
   const BmeReading& env = pendingBme;
+  const uint32_t sourceSequence = sequenceNumber++;
+  const uint32_t sampleUptimeMs = millis();
+  const char* clockStatus = time(nullptr) >= 1704067200 ? "synchronized" : "unsynchronized";
   const float combined = (mq135.relativeIndex + mq3.relativeIndex) / 2.0f;
   Serial.print("{\"type\":\"telemetry\",\"schema_version\":1,\"device_id\":\"ESP32-WASH-001\"");
-  Serial.printf(",\"boot_id\":\"%s\",\"sequence\":%lu,\"uptime_ms\":%lu,\"firmware_version\":\"%s\",\"clock_status\":\"unsynchronized\"",
-                bootId, static_cast<unsigned long>(sequenceNumber++), static_cast<unsigned long>(millis()), Config::FIRMWARE_VERSION);
+  Serial.printf(",\"boot_id\":\"%s\",\"sequence\":%lu,\"uptime_ms\":%lu,\"firmware_version\":\"%s\",\"clock_status\":\"%s\"",
+                bootId, static_cast<unsigned long>(sourceSequence), static_cast<unsigned long>(sampleUptimeMs), Config::FIRMWARE_VERSION, clockStatus);
   Serial.print(",\"sensor_ids\":{\"mq135\":\"MQ-135\",\"mq3\":\"MQ-3\",\"bme680\":\"BME680\"}");
   Serial.printf(",\"mq135_raw\":%d,\"mq3_raw\":%d,\"mq135_quality\":\"%s\",\"mq3_quality\":\"%s\"",
     mq135.raw, mq3.raw, mqQuality(mq135), mqQuality(mq3));
@@ -224,6 +608,11 @@ void emitTelemetry() {
   if (env.gasValid) Serial.printf("\"gas_resistance\":{\"value\":%lu,\"unit\":\"ohm\",\"quality\":\"valid\"}}}\n",
     static_cast<unsigned long>(env.gasResistanceOhm));
   else Serial.printf("\"gas_resistance\":{\"value\":null,\"unit\":\"ohm\",\"quality\":\"%s\"}}}\n", env.gasQuality);
+  if (networkConfigurationPresent()) {
+    if (!enqueueNetworkTelemetry(sourceSequence, sampleUptimeMs, mq135, mq3, env)) {
+      Serial.println("[NETWORK] Frame not queued: time/API sequence unavailable or persistent outbox full.");
+    }
+  }
 }
 
 void beginSample() {
@@ -283,6 +672,7 @@ void serviceSample() {
 void setup() {
   Serial.begin(Config::SERIAL_BAUD);
   delay(250);
+  networkPrefsMutex = xSemaphoreCreateMutex();
   // Bootloader seeds the RNG; session identity is not an authentication secret.
   snprintf(bootId, sizeof(bootId), "%08lx%08lx%08lx%08lx",
            static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()),
@@ -325,7 +715,15 @@ void setup() {
   Serial.print("Temperature offset: ");
   Serial.print(temperatureOffset, 2);
   Serial.println(" °C");
-  Serial.println("System ready. Reporting every 10 seconds over USB Serial.");
+  Serial.println("System ready. Sensor frames report every 10 seconds over USB Serial.");
+  if (networkConfigurationPresent() && networkPrefsMutex != nullptr) {
+    Serial.println("Direct HTTPS telemetry configured; Wi-Fi/API setup runs in background.");
+    if (xTaskCreatePinnedToCore(networkTask, "IoTSense HTTPS", 8192, nullptr, 1, nullptr, 0) != pdPASS) {
+      Serial.println("Direct HTTPS unavailable: network task could not be started.");
+    }
+  } else {
+    Serial.println("Direct HTTPS disabled: configure private IoTSenseNetworkConfig.h with HTTPS API and CA.");
+  }
   lastSampleAt = millis();
 }
 

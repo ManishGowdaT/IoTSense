@@ -199,6 +199,25 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             TelemetryObservation(sensor_key="mq135", metric="relative_index", value=-1, unit="1")
 
+    def test_nonvalid_channel_states_can_be_stored_without_inventing_a_value(self):
+        for quality in ("missing", "invalid", "stale", "warming_up", "uncalibrated"):
+            observation = TelemetryObservation(
+                sensor_key="bme680", metric="gas_resistance_ohm", value=None,
+                unit="Ohm", quality=quality,
+            )
+            self.assertIsNone(observation.value)
+            self.assertEqual(observation.quality, quality)
+        with self.assertRaises(ValidationError):
+            TelemetryObservation(
+                sensor_key="bme680", metric="gas_resistance_ohm", value=None,
+                unit="Ohm", quality="valid",
+            )
+        with self.assertRaises(ValidationError):
+            TelemetryObservation(
+                sensor_key="bme680", metric="gas_resistance_ohm", value=1000,
+                unit="Ohm", quality="missing",
+            )
+
     def test_duplicate_sensor_metric_in_one_event_is_rejected(self):
         payload = self.payload()
         duplicate = TelemetryObservation(

@@ -85,7 +85,9 @@ class TelemetryObservation(BaseModel):
                 raise ValueError("Missing observations must use a null value.")
             return self
         if self.value is None:
-            raise ValueError("Only missing observations may use a null value.")
+            if self.quality == "valid":
+                raise ValueError("Valid observations must include a value.")
+            return self
         lower, upper = METRIC_LIMITS[self.metric]
         if not lower <= self.value <= upper:
             raise ValueError("Value is outside the accepted input range.")
