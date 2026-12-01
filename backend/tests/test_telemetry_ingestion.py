@@ -1,6 +1,6 @@
 import hashlib
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -432,7 +432,7 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
         self.assertEqual(mq_reading.quality, "uncalibrated")
         self.assertEqual(self.session.scalar(select(func.count()).select_from(Incident)), 0)
 
-    def test_approved_alert_candidate_persists_one_incident_and_deduplicates(self):
+    def test_approved_alert_requires_sustained_signal_before_opening_incident(self):
         sensor = self.session.get(Sensor, self.mq135_sensor_id)
         sensor.calibration_metadata = {
             "calibration_version": "mq135-campus-v1",
@@ -446,8 +446,14 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
                 "approved_at": "2026-10-01T00:00:00Z",
             },
         }
-        _accept_telemetry(self.payload(sequence=0), self.key, self.session)
-        _accept_telemetry(self.payload(sequence=1), self.key, self.session)
+        base = datetime.now(UTC)
+        for sequence in range(13):
+            now = base + timedelta(seconds=sequence * 10)
+            payload = self.payload(sequence=sequence)
+            payload.observed_at = now
+            with patch("app.api.telemetry.datetime") as mocked_datetime:
+                mocked_datetime.now.return_value = now
+                _accept_telemetry(payload, self.key, self.session)
         incidents = list(
             self.session.scalars(
                 select(Incident).where(Incident.washroom_id == self.device.washroom_id)

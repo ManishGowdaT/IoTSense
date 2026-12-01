@@ -6,11 +6,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    JSON,
     DateTime,
     ForeignKey,
     Index,
     Integer,
-    JSON,
     Numeric,
     String,
     Text,
@@ -281,6 +281,30 @@ class Incident(Base):
     evidence_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     evidence_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_mode: Mapped[str] = mapped_column(String(24), nullable=False)
+
+
+class WashroomAlertState(Base):
+    """Durable per-washroom timer state for deterioration and recovery."""
+
+    __tablename__ = "washroom_alert_states"
+    __table_args__ = (
+        UniqueConstraint("washroom_id", name="uq_washroom_alert_states_washroom"),
+        Index("ix_washroom_alert_states_state", "state"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    washroom_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("washrooms.id", ondelete="RESTRICT"), nullable=False
+    )
+    state: Mapped[str] = mapped_column(String(32), nullable=False, default="unavailable")
+    deterioration_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recovery_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_valid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_transition_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    incident_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="RESTRICT")
+    )
+    calibration_version: Mapped[str | None] = mapped_column(String(48))
 
 
 class AlertEvent(Base):

@@ -21,6 +21,7 @@ from app.models.entities import (
     User,
     UserSession,
     Washroom,
+    WashroomAlertState,
 )
 
 __all__ = [
@@ -44,4 +45,5 @@ __all__ = [
     "User",
     "UserSession",
     "Washroom",
+    "WashroomAlertState",
 ]

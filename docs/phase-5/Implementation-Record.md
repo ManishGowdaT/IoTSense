@@ -13,7 +13,7 @@
 - Per-channel medians, coverage, normalized risks and weighted contributions are written to score explanations. Individual contributing `ScoreInput` records store weighted contributions and weights; stored decimal remainders are allocated so channel and total weights sum exactly to 1 at six-decimal database precision. Raw `SensorReading` values and quality are not rewritten.
 - If any channel lacks required valid coverage, site calibration is missing or inconsistent, a BME gas heater is invalid, or score bands are absent, the result is unknown with no numeric hygiene score. Simulated readings never fill missing physical channels.
 - Added `configure_fusion_calibration.py` to validate an approved four-channel record and optionally apply it transactionally to the registered sensors at its facility with audit entries. It was not run and no database calibration was changed.
-- No database schema migration, API route, frontend design, alert state machine or Phase 6+ behavior was added.
+- No database schema migration, API route or frontend design was added in Phase 5. Phase 6 alert-state behavior was implemented separately and is recorded in `docs/phase-6/Implementation-Record.md`.
 
 ## Files changed
 

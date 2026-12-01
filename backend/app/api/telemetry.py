@@ -15,7 +15,19 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models import AlertEvent, AuditLog, Device, Facility, Incident, Notification, NotificationPreference, Sensor, SensorReading, TelemetryEvent, User, Washroom
+from app.models import (
+    AuditLog,
+    Device,
+    Facility,
+    Notification,
+    NotificationPreference,
+    Sensor,
+    SensorReading,
+    TelemetryEvent,
+    User,
+    Washroom,
+)
+from app.services.alert_state_machine import process_alert_state
 from app.services.scoring import persist_event_score
 
 router = APIRouter(tags=["Telemetry"])
@@ -211,23 +223,15 @@ def _accept_telemetry(payload: TelemetryRequest, x_device_key: str | None, db: S
         device.firmware_version = payload.firmware_version
         device.status = "degraded" if any(o.quality in {"missing", "invalid"} for o in payload.observations) else "online"
         db.flush()
-        _, evaluation = persist_event_score(db, washroom_id=device.washroom_id, event=event)
-        candidate = evaluation.alert
-        if candidate is not None:
-            incident = Incident(
-                id=uuid4(), washroom_id=device.washroom_id,
-                incident_type="mq135_relative_index", title=candidate.title,
-                severity=candidate.severity, status="open", opened_at=now,
-                deduplication_key=candidate.deduplication_key,
-                evidence_start=candidate.evidence_start, evidence_end=candidate.evidence_end,
-                source_mode="live_hardware",
-            )
-            db.add(incident)
-            db.flush()
-            db.add(AlertEvent(
-                id=uuid4(), incident_id=incident.id, event_type="created",
-                metadata_json={"evidence_reading_id": str(candidate.evidence_observation_id)},
-            ))
+        persist_event_score(db, washroom_id=device.washroom_id, event=event)
+        transition = process_alert_state(
+            db,
+            washroom_id=device.washroom_id,
+            now=now,
+            telemetry_event_id=event.id,
+        )
+        if transition.opened and transition.incident is not None:
+            incident = transition.incident
             organization_id = db.scalar(
                 select(Facility.organization_id).join(Washroom, Washroom.facility_id == Facility.id)
                 .where(Washroom.id == device.washroom_id)
@@ -250,14 +254,14 @@ def _accept_telemetry(payload: TelemetryRequest, x_device_key: str | None, db: S
                         continue
                     db.add(Notification(
                         id=uuid4(), organization_id=organization_id, user_id=recipient.id,
-                        incident_id=incident.id, event_key=candidate.deduplication_key,
-                        title=candidate.title,
-                        body=f"{candidate.severity.title()} MQ-135 relative-index alert for washroom {device.washroom_id}.",
+                        incident_id=incident.id, event_key=incident.deduplication_key,
+                        title=incident.title,
+                        body=f"{incident.severity.title()} MQ-135 relative-index alert for washroom {device.washroom_id}; sustained for 120 seconds.",
                     ))
             db.add(AuditLog(
                 id=uuid4(), organization_id=organization_id, actor_user_id=None,
                 action="incident.create", resource_type="incident", resource_id=str(incident.id),
-                outcome="success", metadata_json={"source_mode": "live_hardware", "severity": candidate.severity},
+                outcome="success", metadata_json={"source_mode": "live_hardware", "severity": incident.severity, "state_machine": "phase6-v1"},
             ))
         db.commit()
     except IntegrityError:
@@ -268,7 +272,12 @@ def _accept_telemetry(payload: TelemetryRequest, x_device_key: str | None, db: S
         if raced is None:
             raise
         if raced.payload_hash != payload_hash:
-            raise _problem(409, "idempotency_conflict", "Sequence already used", "This device sequence was already accepted with different content.")
+            raise _problem(
+                409,
+                "idempotency_conflict",
+                "Sequence already used",
+                "This device sequence was already accepted with different content.",
+            ) from None
         return _receipt(raced, duplicate=True)
     db.refresh(event)
     return _receipt(event, duplicate=False)

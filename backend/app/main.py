@@ -1,28 +1,66 @@
+import asyncio
 import logging
 import time
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from fastapi.exceptions import RequestValidationError
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.api.auth import router as auth_router, users_router
 from app.api.analytics import router as analytics_router
+from app.api.auth import router as auth_router
+from app.api.auth import users_router
 from app.api.dashboard import router as dashboard_router
 from app.api.devices import router as devices_router
 from app.api.health import router as health_router
 from app.api.notifications import router as notifications_router
 from app.api.operations import router as operations_router
-from app.api.telemetry import legacy_router as telemetry_legacy_router, router as telemetry_router
+from app.api.telemetry import legacy_router as telemetry_legacy_router
+from app.api.telemetry import router as telemetry_router
 from app.api.washrooms import router as washrooms_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.db.session import SessionLocal
+from app.services.alert_state_machine import mark_stale_alert_states
 
 configure_logging()
 settings = get_settings()
 logger = logging.getLogger("iotsense.http")
+
+
+def _sweep_alert_states() -> None:
+    db = SessionLocal()
+    try:
+        mark_stale_alert_states(db)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    async def alert_sweeper() -> None:
+        while True:
+            try:
+                await asyncio.to_thread(_sweep_alert_states)
+            except Exception:
+                logger.exception("alert_state_sweep_failed")
+            await asyncio.sleep(30)
+
+    task = asyncio.create_task(alert_sweeper(), name="iotsense-alert-state-sweeper")
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 app = FastAPI(
     title=settings.app_name,
@@ -31,6 +69,7 @@ app = FastAPI(
         "IoTSense service foundation. Business endpoints will be added against "
         "the versioned contract in backend/openapi.yaml."
     ),
+    lifespan=lifespan,
     openapi_url=f"{settings.api_prefix}/openapi.json",
     docs_url=f"{settings.api_prefix}/docs",
     redoc_url=f"{settings.api_prefix}/redoc",
