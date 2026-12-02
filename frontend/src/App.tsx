@@ -13,6 +13,7 @@ import { canAccessScreen, type UserRole } from './app/access';
 import { isKnownPath, routeByScreen, screenFromPath, type ScreenId } from './app/routes';
 import { connectSerial, sensorSource, type LiveReading } from './features/live/serial';
 import { calculateHygiene, HYGIENE_RANGES } from './features/live/hygiene';
+import { applyDashboardScenario, canConnectPhysicalHardware } from './features/live/scenario';
 import { LiveWorkspace } from './features/live/LiveWorkspace';
 import { useExternalWeather } from './features/live/weather';
 import { appConfig } from './shared/config/env';
@@ -135,6 +136,10 @@ function SampleApp() {
   }, [notify]);
   const startSerial = async () => {
     if (serialConnecting || serialHandle) return;
+    if (!canConnectPhysicalHardware(appConfig.dataMode)) {
+      setSerialStatus('Simulation mode is isolated; switch to live or sample mode to connect physical USB hardware.');
+      return;
+    }
     if (simulateBme) {
       setSerialStatus('Turn off BME demo inputs before connecting physical hardware. Demo values are never mixed with live sensor readings.');
       return;
@@ -233,7 +238,7 @@ function SampleApp() {
       </header>
 
       <section className="page-content">
-        <div className={cx('prototype-banner', freshReading ? 'hardware-banner' : undefined)}><label><input type="checkbox" checked={simulateBme} disabled={Boolean(serialHandle) || serialConnecting} onChange={(event) => setSimulateBme(event.target.checked)} /> BME demo inputs</label><span className="prototype-dot" /><b>{freshReading ? 'Live hardware connected' : readingIsStale ? 'ESP32 readings are stale' : 'Hardware mode · ready'}</b><span>{freshReading ? `North Wing · Washroom 1 · MQ live · BME680 ${freshReading.bme680_simulated ? 'sample' : freshReading.bme680_valid ? 'live' : freshReading.bme680_environment_valid ? 'environment live / gas unavailable' : 'unavailable'} · updated ${new Date(freshReading.received_at).toLocaleTimeString()}` : readingIsStale ? 'Live data unavailable; historical readings retained and current score paused.' : serialStatus}</span><button className="serial-connect-button" disabled={serialConnecting} onClick={() => serialHandle ? void stopSerial() : void startSerial()}>{serialHandle ? 'Disconnect' : serialConnecting ? 'Connecting…' : 'Connect ESP32'} <Zap size={13} /></button></div>
+        <div className={cx('prototype-banner', freshReading ? 'hardware-banner' : undefined)}><label><input type="checkbox" checked={simulateBme} disabled={Boolean(serialHandle) || serialConnecting || appConfig.dataMode === 'simulation'} onChange={(event) => setSimulateBme(event.target.checked)} /> BME demo inputs</label><span className="prototype-dot" /><b>{appConfig.dataMode === 'simulation' ? 'Isolated simulation mode' : freshReading ? 'Live hardware connected' : readingIsStale ? 'ESP32 readings are stale' : 'Hardware mode · ready'}</b><span>{appConfig.dataMode === 'simulation' ? `Sample scenario · ${scenario} · physical USB disabled` : freshReading ? `North Wing · Washroom 1 · MQ live · BME680 ${freshReading.bme680_simulated ? 'sample' : freshReading.bme680_valid ? 'live' : freshReading.bme680_environment_valid ? 'environment live / gas unavailable' : 'unavailable'} · updated ${new Date(freshReading.received_at).toLocaleTimeString()}` : readingIsStale ? 'Live data unavailable; historical readings retained and current score paused.' : serialStatus}</span><button className="serial-connect-button" disabled={serialConnecting || !canConnectPhysicalHardware(appConfig.dataMode)} onClick={() => serialHandle ? void stopSerial() : void startSerial()}>{appConfig.dataMode === 'simulation' ? 'USB disabled' : serialHandle ? 'Disconnect' : serialConnecting ? 'Connecting…' : 'Connect ESP32'} <Zap size={13} /></button></div>
         {!liveOnly && readingIsStale && liveReading && selectedSite !== 'South annex' && ['dashboard', 'washroom-detail', 'sensor', 'analysis'].includes(screen) && <LiveSensorReadings reading={liveReading} stale />}
         {!canAccessScreen(screen, previewRole) ? <AccessDenied go={() => go('dashboard')} /> : <>
         {liveOnly ? <LiveWorkspace screen={screen} title={current.label} reading={freshReading} history={liveHistory} connected={Boolean(serialHandle)} status={serialStatus} lines={serialLines} /> : <>
@@ -285,15 +290,10 @@ function MetricCard({ label, value, detail, icon: I, tone = 'blue', change }: { 
 function Dashboard({ go, scenario, setScenario, notify, liveReading, history, connected, selectedSite }: { go: (id: ScreenId) => void; scenario: string; setScenario: (s: string) => void; notify: (s: string) => void; liveReading: LiveReading | null; history: LiveReading[]; connected: boolean; selectedSite: string }) {
   const activeReading = selectedSite === 'South annex' ? null : liveReading;
   const hygiene = activeReading ? calculateHygiene(activeReading, history) : null;
-  const displayRooms = washrooms.filter((room) => selectedSite === 'All facilities' || room.location === selectedSite).map((room, index) => {
+  const displayRooms = applyDashboardScenario(washrooms, scenario).filter((room) => selectedSite === 'All facilities' || room.location === selectedSite).map((room) => {
     if (room.name === 'North Wing · Washroom 1' && activeReading && hygiene) return { ...room, score: hygiene.score ?? 0, status: hygiene.available && !activeReading.bme680_simulated ? hygiene.status as Status : 'Unknown' as Status, update: new Date(activeReading.received_at).toLocaleTimeString(), sensors: activeReading.bme680_simulated ? '2 live · BME680 sample' : '2 live · BME680 live', task: 'ESP32 connected' };
     if (room.name === 'North Wing · Washroom 1') return { ...room, score: 0, status: history.length ? 'Stale' as Status : 'Unknown' as Status,
       update: history.length ? new Date(history[history.length - 1].received_at).toLocaleTimeString() : 'Waiting for USB', sensors: 'No current reading', task: 'USB hardware' };
-    if (scenario === 'Dirty' && index === 0) return { ...room, score: 42, status: 'Dirty' as Status, task: 'Incident · #INC-1052' };
-    if (scenario === 'Cleaning' && index === 1) return { ...room, score: 72, status: 'Cleaning' as Status, task: 'Cleaning in progress' };
-    if (scenario === 'Recovery' && index === 2) return { ...room, score: 62, status: 'Moderate' as Status, task: 'Response observed' };
-    if (scenario === 'Sensor Failure' && index === 1) return { ...room, score: 0, status: 'Unknown' as Status, sensors: '1 / 3', update: 'Sensor issue' };
-    if (scenario === 'Device Offline' && index === 0) return { ...room, score: 0, status: 'Offline' as Status, sensors: '0 / 3', update: '18 min ago' };
     return room;
   });
   const sampleRooms = displayRooms.filter((room) => room.name !== 'North Wing · Washroom 1');
