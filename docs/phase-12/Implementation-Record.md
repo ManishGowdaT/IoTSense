@@ -10,6 +10,7 @@
 - Added `Evaluation-Intake-Worksheet.md` to capture those decisions consistently, including the M1–M4 register, independent label process, held-out split, metrics, data provenance, and release checklist. It contains no default research parameters or results.
 - Added a draft reproducible bundle format and a machine-readable pending manifest template. It specifies artifact integrity and data-privacy handling without representing a run or inventing hashes/counts.
 - Added a Draft 2020-12 JSON Schema that requires approval/provenance, defined M1–M4 versions, independent-label and pre-access split declarations, analysis identifiers, denominators, and artifact hashes for any completed-run manifest. The blank template intentionally fails the completed-run contract until real approved values exist.
+- Added a Draft 2020-12 metrics-summary schema. The validator cross-checks the frozen metric names/endpoint, matched and per-model denominators, and coverage against the held-out prediction rows; metric formulas/values remain protocol-defined and are not recalculated by this packaging tool.
 - Added `backend/scripts/validate_evaluation_bundle.py` to check completed manifest/schema conformance, bundle-relative file safety, model/protocol/split/environment/artifact hashes, checksum-list coverage, source-export SHA/CSV manifest consistency, and reject simulator/sample tags or missing raw physical/independent label records. It cross-checks prediction rows against held-out groups, source sensor/inspection IDs, model revisions, labels, and score denominators. It does not verify declared approval, true physical origin, actual assessor blinding, sensor validity, protocol-defined matching windows, or statistical correctness.
 - Hardened malformed-package handling with exact export/prediction/split CSV headers, duplicate-ID checks, source-label joins, time-window checks, explicit unavailable reasons, all-model-per-unit coverage, ZIP/CSV/file-count bounds, and safer path/error handling.
 - Updated the phase crosswalk and active roadmap to identify Phase 12 as started for preparation, while clearly retaining the acceptance gate as pending.
@@ -23,7 +24,7 @@
 
 ## Verification
 
-- JSON syntax parsing passed for the manifest template and schema; Python syntax compilation and focused Ruff checks passed for the validator. The schema's Draft 2020-12 meta-validation could not run because `jsonschema` is not installed in the current virtual environment; it is now declared in the backend `dev` extra. No dependency installation was attempted. No evaluation bundle was validated because no approved protocol or eligible real dataset is available.
+- JSON syntax parsing passed for both schemas and the manifest template; Python syntax compilation and focused Ruff checks passed for the validator. The schemas' Draft 2020-12 meta-validation could not run because `jsonschema` is not installed in the current virtual environment; it is declared in the backend `dev` extra. No dependency installation was attempted. No evaluation bundle was validated because no approved protocol or eligible real dataset is available.
 - No database or live API was changed. No metric was calculated and no test fixture was presented as field data.
 
 ## Acceptance status

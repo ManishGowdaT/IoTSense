@@ -22,6 +22,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs/phase-12/templates/evaluation-manifest.schema.json"
+METRICS_SCHEMA_PATH = REPO_ROOT / "docs/phase-12/templates/evaluation-metrics.schema.json"
 HASH_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 EXPECTED_ARTIFACTS = {
     "predictions_sha256": "predictions.csv",
@@ -55,6 +56,10 @@ EXPORT_COLUMNS = [
 
 class BundleError(ValueError):
     """Raised when a bundle fails a structural or digest check."""
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Non-standard JSON constant is not allowed: {value}")
 
 
 def _sha256(path: Path) -> str:
@@ -188,7 +193,9 @@ def _verify_research_export(
             if manifest_info.file_size > 1_000_000:
                 raise BundleError("Source export manifest exceeds the 1 MB safety limit.")
             csv_bytes = archive.read("data.csv")
-            export_manifest = json.loads(archive.read("manifest.json"))
+        export_manifest = json.loads(
+            archive.read("manifest.json"), parse_constant=_reject_json_constant
+        )
     except (
         OSError,
         RuntimeError,
@@ -410,13 +417,67 @@ def _verify_split_and_predictions(
         raise BundleError("Per-model scored denominators disagree with predictions.csv.")
 
 
+def _verify_metrics(root: Path, manifest: dict[str, Any]) -> None:
+    try:
+        metrics = json.loads(
+            _bundle_file(root, "metrics.json").read_text(encoding="utf-8"),
+            parse_constant=_reject_json_constant,
+        )
+        schema = json.loads(
+            METRICS_SCHEMA_PATH.read_text(encoding="utf-8"),
+            parse_constant=_reject_json_constant,
+        )
+        from jsonschema import Draft202012Validator, FormatChecker
+
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema, format_checker=FormatChecker())
+        errors = list(validator.iter_errors(metrics))
+    except ImportError as exc:
+        raise BundleError(
+            "Install the backend development dependencies first: "
+            'python -m pip install -e ".[dev]" (run from backend/).'
+        ) from exc
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        raise BundleError(f"Could not parse the metrics artifact/schema: {exc}") from exc
+    except Exception as exc:
+        raise BundleError(f"Could not validate the metrics artifact/schema: {exc}") from exc
+    if errors:
+        details = "; ".join(error.message for error in errors[:10])
+        raise BundleError(f"metrics.json does not satisfy its schema: {details}")
+    if not isinstance(metrics, dict):
+        raise BundleError("metrics.json root must be an object.")
+    analysis = manifest["analysis"]
+    denominators = manifest["denominators"]
+    if metrics["primary_endpoint"] != analysis["primary_endpoint"]:
+        raise BundleError("Metrics primary endpoint differs from the approved manifest.")
+    if metrics["metric_names"] != analysis["metrics"]:
+        raise BundleError("Metric names/order differ from the frozen manifest.")
+    if metrics["matched_labels"] != denominators["matched_labels"]:
+        raise BundleError("Metrics matched-label denominator disagrees with the manifest.")
+    for model_key, summary in metrics["models"].items():
+        eligible = denominators["matched_labels"]
+        scored = denominators["scored_by_model"][model_key]
+        if summary["eligible_denominator"] != eligible:
+            raise BundleError(f"{model_key} eligible denominator disagrees with the manifest.")
+        if summary["scored_denominator"] != scored:
+            raise BundleError(f"{model_key} scored denominator disagrees with predictions.")
+        if set(summary["metrics"]) != set(analysis["metrics"]):
+            raise BundleError(f"{model_key} metric names differ from the frozen analysis plan.")
+        expected_coverage = scored / eligible
+        if abs(summary["coverage"] - expected_coverage) > 1e-12:
+            raise BundleError(f"{model_key} coverage does not match its denominators.")
+
+
 def validate_bundle(bundle_dir: Path, source_archive: Path) -> None:
     root = bundle_dir.resolve(strict=True)
     if not root.is_dir():
         raise BundleError("Bundle path must be a directory.")
     manifest_path = _bundle_file(root, "manifest.json")
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(
+            manifest_path.read_text(encoding="utf-8"),
+            parse_constant=_reject_json_constant,
+        )
     except json.JSONDecodeError as exc:
         raise BundleError(f"manifest.json is not valid JSON: {exc}") from exc
     if not isinstance(manifest, dict):
@@ -456,6 +517,7 @@ def validate_bundle(bundle_dir: Path, source_archive: Path) -> None:
         source_archive, manifest["source_dataset"]
     )
     _verify_split_and_predictions(root, manifest, sensor_records, inspection_records)
+    _verify_metrics(root, manifest)
 
     denominators = manifest["denominators"]
     if denominators["eligible"] > denominators["collected"]:
