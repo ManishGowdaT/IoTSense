@@ -394,6 +394,33 @@ class CleaningConfirmation(Base):
     evidence_reference: Mapped[str | None] = mapped_column(String(500))
 
 
+class ResearchInspection(Base):
+    """Append-only, protocol-linked human condition label for research records."""
+
+    __tablename__ = "research_inspections"
+    __table_args__ = (
+        Index("ix_research_inspections_washroom_time", "washroom_id", "inspected_at"),
+        Index("ix_research_inspections_inspector_time", "inspector_user_id", "inspected_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    washroom_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("washrooms.id", ondelete="RESTRICT"), nullable=False
+    )
+    inspector_user_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    inspected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    protocol_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    condition_label: Mapped[str] = mapped_column(String(24), nullable=False)
+    blinding_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    evidence_reference: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class DeviceEvent(Base):
     __tablename__ = "device_events"
     __table_args__ = (Index("ix_device_events_device_occurred", "device_id", "occurred_at"),)

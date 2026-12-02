@@ -190,11 +190,14 @@ def get_washroom_history(
     page_size: int = Query(default=100, ge=1, le=200),
     auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
+    source_mode: str = "live_hardware",
 ) -> dict[str, Any]:
     if from_time.tzinfo is None or from_time.utcoffset() is None or to_time.tzinfo is None or to_time.utcoffset() is None:
         raise HTTPException(status_code=422, detail="from and to must include a timezone.")
     if from_time >= to_time or to_time - from_time > timedelta(days=31):
         raise HTTPException(status_code=422, detail="Use a valid range no longer than 31 days.")
+    if source_mode not in {"live_hardware", "simulation", "all"}:
+        raise HTTPException(status_code=422, detail="Use live_hardware, simulation, or all for source_mode.")
 
     scoped_room = select(Washroom.id).join(Facility, Facility.id == Washroom.facility_id).where(
         Washroom.id == washroom_id,
@@ -212,21 +215,79 @@ def get_washroom_history(
         .join(Device, Device.id == TelemetryEvent.device_id)
         .where(
             Device.washroom_id == washroom_id,
-            TelemetryEvent.source_mode == "live_hardware",
             TelemetryEvent.validation_result == "accepted",
             TelemetryEvent.observed_at >= from_time,
             TelemetryEvent.observed_at < to_time,
         )
     )
+    if source_mode != "all":
+        base = base.where(TelemetryEvent.source_mode == source_mode)
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     rows = db.execute(
-        base.order_by(TelemetryEvent.observed_at.desc(), TelemetryEvent.sequence.desc(), SensorReading.sensor_key)
+        base.order_by(
+            TelemetryEvent.observed_at.desc(),
+            TelemetryEvent.sequence.desc(),
+            SensorReading.sensor_key,
+            SensorReading.metric,
+            SensorReading.id,
+        )
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    denominator_query = (
+        select(
+            TelemetryEvent.source_mode,
+            SensorReading.quality,
+            func.count(SensorReading.id).label("record_count"),
+        )
+        .join(TelemetryEvent, TelemetryEvent.id == SensorReading.telemetry_event_id)
+        .join(Device, Device.id == TelemetryEvent.device_id)
+        .where(
+            Device.washroom_id == washroom_id,
+            TelemetryEvent.validation_result == "accepted",
+            TelemetryEvent.observed_at >= from_time,
+            TelemetryEvent.observed_at < to_time,
+        )
+        .group_by(TelemetryEvent.source_mode, SensorReading.quality)
+        .order_by(TelemetryEvent.source_mode, SensorReading.quality)
+    )
+    if source_mode != "all":
+        denominator_query = denominator_query.where(TelemetryEvent.source_mode == source_mode)
+    denominators = [
+        {"source_mode": row.source_mode, "quality": row.quality, "record_count": int(row.record_count)}
+        for row in db.execute(denominator_query)
+    ]
+    event_query = select(func.count(TelemetryEvent.id)).select_from(TelemetryEvent).join(
+        Device, Device.id == TelemetryEvent.device_id
+    ).where(
+        Device.washroom_id == washroom_id,
+        TelemetryEvent.validation_result == "accepted",
+        TelemetryEvent.observed_at >= from_time,
+        TelemetryEvent.observed_at < to_time,
+    )
+    if source_mode != "all":
+        event_query = event_query.where(TelemetryEvent.source_mode == source_mode)
+    accepted_events = int(db.scalar(event_query) or 0)
+    events_with_readings = int(
+        db.scalar(
+            select(func.count(func.distinct(TelemetryEvent.id)))
+            .select_from(TelemetryEvent)
+            .join(Device, Device.id == TelemetryEvent.device_id)
+            .join(SensorReading, SensorReading.telemetry_event_id == TelemetryEvent.id)
+            .where(
+                Device.washroom_id == washroom_id,
+                TelemetryEvent.validation_result == "accepted",
+                TelemetryEvent.observed_at >= from_time,
+                TelemetryEvent.observed_at < to_time,
+                *([TelemetryEvent.source_mode == source_mode] if source_mode != "all" else []),
+            )
+        )
+        or 0
+    )
     return {
         "items": [
             {
+                "reading_id": str(reading.id),
                 "event_id": str(event.id),
                 "sequence": event.sequence,
                 "source_mode": event.source_mode,
@@ -246,4 +307,11 @@ def get_washroom_history(
         "page_size": page_size,
         "total": total,
         "has_more": page * page_size < total,
+        "denominators": denominators,
+        "accepted_telemetry_events": accepted_events,
+        "events_with_observations": events_with_readings,
+        "events_without_observations": max(0, accepted_events - events_with_readings),
+        "event_observation_coverage_percent": round(100 * events_with_readings / accepted_events, 1)
+        if accepted_events
+        else None,
     }

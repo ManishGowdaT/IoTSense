@@ -120,6 +120,31 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(result["points"][0]["source_mode"], "live_hardware")
         self.assertIsNotNone(result["points"][0]["washroom_id"])
         self.assertEqual(result["summary"]["devices_with_telemetry"], 1)
+        self.assertEqual(result["summary"]["observation_records"], 1)
+        self.assertEqual(result["summary"]["observation_denominators"], [
+            {"source_mode": "live_hardware", "quality": "uncalibrated", "record_count": 1}
+        ])
+        self.assertEqual(result["summary"]["accepted_telemetry_events"], 1)
+        self.assertEqual(result["summary"]["events_without_observations"], 0)
+
+    def test_report_exposes_event_gaps_in_observation_denominators(self):
+        device = self.db.query(Device).one()
+        self.db.add(
+            TelemetryEvent(
+                id=uuid4(), device_id=device.id, sequence=2,
+                observed_at=self.start + timedelta(minutes=10), firmware_version="0.2.0",
+                source_mode="live_hardware", payload_hash="c" * 64, validation_result="accepted",
+            )
+        )
+        self.db.commit()
+        result = analytics(
+            self.start, self.end, "1h", None, self.room_id, "live_hardware", 1, 100,
+            self.auth, self.db,
+        )
+        self.assertEqual(result["summary"]["accepted_telemetry_events"], 2)
+        self.assertEqual(result["summary"]["events_with_observations"], 1)
+        self.assertEqual(result["summary"]["events_without_observations"], 1)
+        self.assertEqual(result["summary"]["event_observation_coverage_percent"], 50.0)
 
     def test_csv_export_contains_provenance_columns(self):
         response = export_analytics_csv(

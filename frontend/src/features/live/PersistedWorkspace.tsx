@@ -23,10 +23,12 @@ type HistoricalReading = Reading & { event_id: string; sequence: number; source_
 type Incident = { id: string; washroom_id: string; title: string; severity: string; status: string; opened_at: string; source_mode: string; evidence_summary: string };
 type Task = { id: string; washroom_id: string; title: string; status: string; assignee_id: string | null; incident_id: string | null; created_at: string; events?: Array<{ id: string; event_type: string; occurred_at: string; note: string | null }> };
 type CleaningRecovery = { definition: string; eri: { confirmed_cleanings: number; with_observed_recovery: number; recovery_coverage_percent: number | null; median_recovery_seconds: number | null }; items: Array<{ id: string; task_id: string; washroom_id: string; verifier_id: string; outcome: string; confirmed_at: string; recovery_seconds: number | null }> };
+type ResearchInspection = { id: string; washroom_id: string; inspected_at: string; protocol_version: string; condition_label: string; blinding_status: string; note: string | null };
+type HistoryMeta = { total: number; accepted_telemetry_events: number; events_with_observations: number; events_without_observations: number; event_observation_coverage_percent: number | null; denominators: Array<{ source_mode: string; quality: string; record_count: number }> };
 type Staff = { id: string; display_name: string; role: string; status: string };
 type AnalyticsReport = {
   from: string; to: string; interval: string; timezone: string; total: number; has_more: boolean; page: number;
-  summary: { incidents_opened: number; incidents_resolved: number; cleaning_tasks_completed: number; devices_with_telemetry: number; devices_in_scope: number; device_reporting_coverage_percent: number | null; average_incident_response_seconds: number | null; average_cleaning_task_seconds: number | null };
+  summary: { incidents_opened: number; incidents_resolved: number; cleaning_tasks_completed: number; devices_with_telemetry: number; devices_in_scope: number; device_reporting_coverage_percent: number | null; average_incident_response_seconds: number | null; average_cleaning_task_seconds: number | null; observation_records: number; observation_denominators: Array<{ source_mode: string; quality: string; record_count: number }>; accepted_telemetry_events: number; events_with_observations: number; events_without_observations: number; event_observation_coverage_percent: number | null };
   points: Array<{ observed_at: string; washroom_id: string; metric: string; value: number | null; unit: string; quality: string; source_mode: string; sample_count: number }>;
 };
 type InAppNotification = { id: string; incident_id: string | null; title: string; body: string; created_at: string; read_at: string | null };
@@ -77,6 +79,7 @@ export function PersistedWorkspace() {
   const [busy, setBusy] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [historyRows, setHistoryRows] = useState<HistoricalReading[]>([]);
+  const [historySummary, setHistorySummary] = useState<HistoryMeta | null>(null);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const requests = useRef<{ controller: AbortController | null; generation: number }>({ controller: null, generation: 0 });
@@ -85,6 +88,8 @@ export function PersistedWorkspace() {
   const [selectedFacility, setSelectedFacility] = useState('');
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [researchInspections, setResearchInspections] = useState<ResearchInspection[]>([]);
+  const [researchExportBusy, setResearchExportBusy] = useState(false);
   const [cleaningRecovery, setCleaningRecovery] = useState<CleaningRecovery | null>(null);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskIncidentId, setTaskIncidentId] = useState('');
@@ -99,6 +104,7 @@ export function PersistedWorkspace() {
   const [reportWindow, setReportWindow] = useState<{ from: string; to: string } | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
   const [historyMore, setHistoryMore] = useState(false);
+  const [historySource, setHistorySource] = useState('live_hardware');
   const historyWindow = useRef<{ from: string; to: string } | null>(null);
   const reportGeneration = useRef(0);
   useEffect(() => () => { reportGeneration.current += 1; }, [user]);
@@ -113,12 +119,13 @@ export function PersistedWorkspace() {
     requests.current.controller = controller;
     setLoading(true);
     try {
-      const [data, summary, alertPage, taskPage, recoveryReport, usersPage, notificationPage, preferences] = await Promise.all([
+      const [data, summary, alertPage, taskPage, recoveryReport, researchInspectionPage, usersPage, notificationPage, preferences] = await Promise.all([
         requestJson<Snapshot>(`/washrooms/live${selectedFacility ? `?facility_id=${encodeURIComponent(selectedFacility)}` : ''}`, { cache: 'no-store', signal: controller.signal }),
         requestJson<Dashboard>(`/dashboard${selectedFacility ? `?facility_id=${encodeURIComponent(selectedFacility)}` : ''}`, { cache: 'no-store', signal: controller.signal }),
         requestJson<{ items: Incident[] }>('/alerts?page=1&page_size=100', { cache: 'no-store', signal: controller.signal }),
         requestJson<{ items: Task[] }>('/cleaning/tasks?page=1&page_size=100', { cache: 'no-store', signal: controller.signal }),
         requestJson<CleaningRecovery>('/cleaning/recovery?limit=100', { cache: 'no-store', signal: controller.signal }),
+        requestJson<{ items: ResearchInspection[] }>('/research/inspections?page=1&page_size=200', { cache: 'no-store', signal: controller.signal }),
         ['super_admin', 'facility_admin'].includes(user.role)
           ? requestJson<{ items: Staff[] }>('/users?page=1&page_size=200', { cache: 'no-store', signal: controller.signal })
           : Promise.resolve({ items: [] as Staff[] }),
@@ -136,6 +143,7 @@ export function PersistedWorkspace() {
       setIncidents(alertPage.items);
       setTasks(taskPage.items);
       setCleaningRecovery(recoveryReport);
+      setResearchInspections(researchInspectionPage.items);
       setStaff(usersPage.items.filter((item) => item.role === 'maintenance_staff' && item.status === 'active'));
       setNotifications(notificationPage.items);
       setNotificationPreferences(preferences);
@@ -145,7 +153,7 @@ export function PersistedWorkspace() {
       if (controller.signal.aborted || generation !== requests.current.generation) return;
       if (problem instanceof ApiError && problem.status === 401) {
         setUser(null);
-        setRooms([]); setDashboard(null); setHistoryRows([]); setHistoryLoaded(false);
+        setRooms([]); setDashboard(null); setHistoryRows([]); setHistorySummary(null); setResearchInspections([]); setHistoryLoaded(false);
         setIncidents([]); setTasks([]); setStaff([]); setNotifications([]);
         setNotificationPreferences(null); setFacilities([]); setSelectedRoom('');
         setSelectedFacility(''); setAnalytics(null); setReportWindow(null); setUpdatedAt(null);
@@ -181,12 +189,12 @@ export function PersistedWorkspace() {
   const readings = targetRoom?.latest?.readings ?? [];
 
   useEffect(() => {
-    setHistoryRows([]); setHistoryLoaded(false); setTaskIncidentId(''); setTaskNote('');
+    setHistoryRows([]); setHistorySummary(null); setHistoryLoaded(false); setTaskIncidentId(''); setTaskNote('');
   }, [targetRoom?.washroom_id]);
 
   useEffect(() => {
     reportGeneration.current += 1;
-    setAnalytics(null); setReportWindow(null); setHistoryRows([]);
+    setAnalytics(null); setReportWindow(null); setHistoryRows([]); setHistorySummary(null);
     setHistoryPage(1); setHistoryMore(false); historyWindow.current = null;
     setHistoryLoaded(false); setHistoryLoading(false); setAnalyticsBusy(false);
   }, [targetRoom?.washroom_id, reportHours, reportInterval, reportSource]);
@@ -200,10 +208,10 @@ export function PersistedWorkspace() {
       const window = append && historyWindow.current ? historyWindow.current : { from: new Date(to.getTime() - Number(reportHours) * 3600000).toISOString(), to: to.toISOString() };
       historyWindow.current = window;
       const nextPage = append ? historyPage + 1 : 1;
-      const query = new URLSearchParams({ ...window, page: String(nextPage), page_size: '200' });
-      const page = await requestJson<{ items: HistoricalReading[]; has_more: boolean }>(`/washrooms/${targetRoom.washroom_id}/history?${query.toString()}`, { cache: 'no-store' });
+      const query = new URLSearchParams({ ...window, page: String(nextPage), page_size: '200', source_mode: historySource });
+      const page = await requestJson<{ items: HistoricalReading[]; has_more: boolean } & HistoryMeta>(`/washrooms/${targetRoom.washroom_id}/history?${query.toString()}`, { cache: 'no-store' });
       if (generation !== reportGeneration.current) return;
-      setHistoryRows((current) => append ? [...current, ...page.items] : page.items); setHistoryLoaded(true); setHistoryPage(nextPage); setHistoryMore(page.has_more);
+      setHistoryRows((current) => append ? [...current, ...page.items] : page.items); setHistorySummary(page); setHistoryLoaded(true); setHistoryPage(nextPage); setHistoryMore(page.has_more);
     } catch (problem) { if (generation === reportGeneration.current) setError(problem instanceof Error ? problem.message : 'Could not load history.'); }
     finally { if (generation === reportGeneration.current) setHistoryLoading(false); }
   }
@@ -284,7 +292,7 @@ export function PersistedWorkspace() {
       requests.current.generation += 1;
       requests.current.controller?.abort(); requests.current.controller = null;
       reportGeneration.current += 1;
-      setUser(null); setRooms([]); setDashboard(null); setHistoryRows([]);
+      setUser(null); setRooms([]); setDashboard(null); setHistoryRows([]); setHistorySummary(null); setResearchInspections([]);
       setAnalytics(null); setIncidents([]); setTasks([]); setNotifications([]);
       setNotificationPreferences(null); setFacilities([]); setSelectedRoom('');
       setSelectedFacility(''); setBusy(false);
@@ -299,7 +307,7 @@ export function PersistedWorkspace() {
     } catch (problem) {
       if (problem instanceof ApiError && problem.status === 401) {
         setUser(null);
-        setRooms([]); setDashboard(null); setHistoryRows([]); setHistoryLoaded(false);
+        setRooms([]); setDashboard(null); setHistoryRows([]); setHistorySummary(null); setResearchInspections([]); setHistoryLoaded(false);
         setIncidents([]); setTasks([]); setStaff([]); setNotifications([]);
         setNotificationPreferences(null); setFacilities([]); setSelectedRoom('');
         setSelectedFacility(''); setAnalytics(null); setReportWindow(null); setUpdatedAt(null);
@@ -328,6 +336,41 @@ export function PersistedWorkspace() {
     finally { setBusy(false); }
   }
 
+  async function recordResearchInspection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!targetRoom) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    setBusy(true); setError('');
+    try {
+      const inspection = await requestJson<ResearchInspection>('/research/inspections', {
+        method: 'POST', headers: { 'X-CSRF-Token': csrfToken() }, body: {
+          washroom_id: targetRoom.washroom_id,
+          inspected_at: new Date(String(fields.get('inspected_at'))).toISOString(),
+          protocol_version: String(fields.get('protocol_version') ?? '').trim(),
+          condition_label: String(fields.get('condition_label')),
+          blinding_status: String(fields.get('blinding_status')),
+          note: String(fields.get('note') ?? '').trim() || null,
+        },
+      });
+      setResearchInspections((current) => [inspection, ...current.filter((item) => item.id !== inspection.id)]);
+      form.reset();
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not save independent inspection.'); }
+    finally { setBusy(false); }
+  }
+
+  async function exportResearchBundle() {
+    if (!targetRoom || !reportWindow) return;
+    setResearchExportBusy(true); setError('');
+    try {
+      const query = new URLSearchParams({ ...reportWindow, washroom_id: targetRoom.washroom_id });
+      const response = await fetch(`${appConfig.apiBaseUrl}/research/export.zip?${query.toString()}`, { credentials: 'include' });
+      if (!response.ok) throw new Error(`Research export failed (${response.status}).`);
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a'); link.href = url; link.download = 'iotsense-research-export.zip'; link.click(); URL.revokeObjectURL(url);
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not export research bundle.'); }
+    finally { setResearchExportBusy(false); }
+  }
   async function updateTask(task: Task, action: 'start' | 'complete' | 'cancel') {
     if (action === 'cancel' && !taskNote.trim()) { setError('Enter a cancellation reason in the task note field.'); return; }
     setBusy(true); setError('');
@@ -401,10 +444,13 @@ export function PersistedWorkspace() {
       <section className="api-section-heading" id="persisted-readings"><div><h2>Current readings</h2><p>{latest ? `Observed ${new Date(latest.observed_at).toLocaleString()} · sequence ${latest.sequence}` : 'No telemetry has been persisted for this washroom yet.'}</p></div><span>{latest?.source_mode.replaceAll('_', ' ') ?? 'No data'}</span></section>
       <section className="api-reading-grid">{cards.map((reading, index) => <article className="api-card api-reading" key={`${reading.sensor_key}-${reading.metric}-${index}`}><div className="api-reading-icon">{reading.metric.includes('temperature') ? <Thermometer /> : reading.metric.includes('humidity') ? <Droplets /> : reading.metric.includes('pressure') ? <Gauge /> : <Wind />}</div><small>{readingName(reading)}</small><strong>{displayValue(reading)}</strong><span className={`api-quality quality-${reading.quality}`}>{reading.quality.replaceAll('_', ' ')}</span><p>{sourceLabel(reading)}</p></article>)}</section>
       <section className="api-history-header" id="persisted-history"><div><h2>Reading history</h2><p>Time-bounded backend records using the selected report time range.</p></div><button className="button button-secondary" onClick={() => void loadHistory()} disabled={historyLoading}><RefreshCw size={14} />{historyLoading ? 'Loading…' : historyLoaded ? 'Refresh history' : 'Load history'}</button></section>
+      <label className="api-facility-filter">History source<select aria-label="History source" value={historySource} onChange={(event) => setHistorySource(event.target.value)}><option value="live_hardware">Physical hardware</option><option value="simulation">Simulation only</option><option value="all">All accepted sources</option></select></label>
       {historyLoaded && <section className="api-card api-history"><div className="table-wrap"><table><thead><tr><th>Observed</th><th>Sensor</th><th>Value</th><th>Quality</th><th>Source</th></tr></thead><tbody>{historyRows.map((row) => <tr key={`${row.event_id}-${row.sensor_key}-${row.metric}`}><td>{new Date(row.observed_at).toLocaleString()}</td><td>{readingName(row)}</td><td>{displayValue(row)}</td><td>{row.quality.replaceAll('_', ' ')}</td><td>{row.source_mode.replaceAll('_', ' ')}</td></tr>)}</tbody></table>{historyRows.length === 0 && <p className="api-subtle">No stored readings in the selected period.</p>}</div></section>}
-      <section className="api-history-header" id="persisted-analytics"><div><h2>Stored analytics · last 24 hours</h2><p>Selected averages grouped by metric, quality, and source in UTC. Empty periods are not interpolated.</p></div><div className="api-action-group"><label>Time range<select aria-label="Report time range" value={reportHours} onChange={(event) => setReportHours(event.target.value)}><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option></select></label><label>Interval<select aria-label="Report interval" value={reportInterval} onChange={(event) => setReportInterval(event.target.value)}><option value="5m">5 minutes</option><option value="1h">Hour</option><option value="1d">Day</option></select></label><label>Source<select aria-label="Report source" value={reportSource} onChange={(event) => setReportSource(event.target.value)}><option value="">All sources</option><option value="live_hardware">Physical hardware</option><option value="simulation">Simulation</option></select></label><button className="button button-secondary" onClick={() => void loadAnalytics()} disabled={analyticsBusy}><RefreshCw size={14} />{analyticsBusy ? 'Loading…' : 'Load report'}</button><button className="button button-secondary" onClick={() => void exportAnalytics()} disabled={analyticsBusy || !reportWindow}>Export CSV</button></div></section>
+      {historyLoaded && historySummary && <p className="api-subtle">{historySummary.total} reading records across {historySummary.accepted_telemetry_events} accepted events; {historySummary.events_without_observations} accepted events have no observations. Page shows {historyRows.length} of {historySummary.total}. Source/quality denominators: {historySummary.denominators.map((item) => `${item.source_mode}/${item.quality} ${item.record_count}`).join(", ") || "none"}.</p>}
+      <section className="api-history-header" id="persisted-analytics"><div><h2>Stored analytics</h2><p>Time-bounded aggregates retain source and quality labels; missing periods are not filled.</p></div><div className="api-action-group"><label>Time range<select aria-label="Report time range" value={reportHours} onChange={(event) => setReportHours(event.target.value)}><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option></select></label><label>Interval<select aria-label="Report interval" value={reportInterval} onChange={(event) => setReportInterval(event.target.value)}><option value="5m">5 minutes</option><option value="1h">Hour</option><option value="1d">Day</option></select></label><label>Source<select aria-label="Report source" value={reportSource} onChange={(event) => setReportSource(event.target.value)}><option value="">All sources</option><option value="live_hardware">Physical hardware</option><option value="simulation">Simulation</option></select></label><button className="button button-secondary" onClick={() => void loadAnalytics()} disabled={analyticsBusy}>Load report</button><button className="button button-secondary" onClick={() => void exportAnalytics()} disabled={analyticsBusy || !reportWindow}>Export CSV</button><button className="button button-secondary" onClick={() => void exportResearchBundle()} disabled={researchExportBusy || !reportWindow}>{researchExportBusy ? "Preparing..." : "Export research bundle"}</button></div></section>
       {analytics?.has_more && <button className="button button-secondary" disabled={analyticsBusy} onClick={() => void loadAnalytics(true)}>Load more report rows</button>}{historyLoaded && historyMore && <button className="button button-secondary" disabled={historyLoading} onClick={() => void loadHistory(true)}>Load more history</button>}{analytics && <><section className="api-summary-grid api-analytics-summary"><article className="api-card"><small>Incidents opened</small><strong>{analytics.summary.incidents_opened}</strong></article><article className="api-card"><small>Incidents resolved</small><strong>{analytics.summary.incidents_resolved}</strong></article><article className="api-card"><small>Cleaning tasks completed</small><strong>{analytics.summary.cleaning_tasks_completed}</strong></article><article className="api-card"><small>Device coverage · reporting / configured</small><strong>{analytics.summary.device_reporting_coverage_percent == null ? '—' : `${analytics.summary.device_reporting_coverage_percent}%`}</strong></article><article className="api-card"><small>Average alert response</small><strong>{analytics.summary.average_incident_response_seconds == null ? '—' : `${Math.round(analytics.summary.average_incident_response_seconds / 60)} min`}</strong></article><article className="api-card"><small>Average task duration</small><strong>{analytics.summary.average_cleaning_task_seconds == null ? '—' : `${Math.round(analytics.summary.average_cleaning_task_seconds / 60)} min`}</strong></article></section><section className="api-card api-history"><div className="table-wrap"><table><thead><tr><th>Bucket (UTC)</th><th>Washroom ID</th><th>Metric / algorithm</th><th>Average</th><th>Unit</th><th>Quality</th><th>Source</th><th>Samples</th></tr></thead><tbody>{analytics.points.map((point, index) => <tr key={`${point.observed_at}-${point.metric}-${point.quality}-${point.source_mode}-${index}`}><td>{new Date(point.observed_at).toISOString()}</td><td>{point.washroom_id}</td><td>{point.metric}</td><td>{point.value == null ? 'Unavailable' : Number(point.value.toFixed(3))}</td><td>{point.unit}</td><td>{point.quality.replaceAll('_', ' ')}</td><td>{point.source_mode.replaceAll('_', ' ')}</td><td>{point.sample_count}</td></tr>)}</tbody></table>{analytics.points.length === 0 && <p className="api-subtle">No persisted observations in this UTC window.</p>}</div></section></>}
       <section className="api-operations-grid" id="persisted-operations">
+      {analytics && <p className="api-subtle">Observation denominator: {analytics.summary.observation_records} reading records across {analytics.summary.accepted_telemetry_events} accepted events; {analytics.summary.events_without_observations} events have no observations; event coverage {analytics.summary.events_with_observations}/{analytics.summary.accepted_telemetry_events} ({analytics.summary.event_observation_coverage_percent == null ? "-" : `${analytics.summary.event_observation_coverage_percent}%`}). By source/quality: {analytics.summary.observation_denominators.map((item) => `${item.source_mode}/${item.quality} ${item.record_count}`).join(", ") || "none"}.</p>}
         <section className="api-card api-operations"><div className="api-section-heading"><div><h2>Live alerts</h2><p>Incidents are created only from approved calibrated live sensor evidence.</p></div></div>
           {incidents.filter((item) => item.washroom_id === targetRoom.washroom_id).map((item) => <div className="api-operation-row" key={item.id}><div><b>{item.title}</b><small>{item.severity} · {item.status} · {new Date(item.opened_at).toLocaleString()}</small><small>{item.evidence_summary}</small></div>{item.status === 'open' && user.role !== 'viewer' && <button className="button button-secondary" disabled={busy} onClick={() => void updateIncident(item, 'acknowledge')}>Acknowledge</button>}{item.status !== 'resolved' && user.role !== 'viewer' && <button className="button button-secondary" disabled={busy} onClick={() => void updateIncident(item, 'resolve')}>Resolve</button>}</div>)}
           {!incidents.some((item) => item.washroom_id === targetRoom.washroom_id) && <p className="api-subtle">No live incidents for this washroom.</p>}
@@ -417,6 +463,7 @@ export function PersistedWorkspace() {
           {cleaningRecovery && <div className="api-eri-summary"><h3>Environmental Recovery Indicator (ERI) for this washroom</h3><p>{cleaningRecovery.definition}</p><div className="api-summary-grid"><article className="api-card"><small>Independent confirmations</small><strong>{roomConfirmedCount}</strong></article><article className="api-card"><small>Observed valid recovery</small><strong>{roomRecoveredDurations.length}</strong></article><article className="api-card"><small>Recovery coverage</small><strong>{roomConfirmedCount ? `${Math.round(100 * roomRecoveredDurations.length / roomConfirmedCount)}%` : '-'}</strong></article><article className="api-card"><small>Median recovery time</small><strong>{roomRecoveryMedian == null ? '-' : `${Math.round(roomRecoveryMedian / 60)} min`}</strong></article></div>{roomConfirmations.map((item) => <small key={item.id}>Inspection {item.outcome} - {new Date(item.confirmed_at).toLocaleString()} - {item.recovery_seconds == null ? 'Environmental recovery not observed' : `recovery ${Math.round(item.recovery_seconds / 60)} min`}</small>)}</div>}
         </section>
       </section>
+    {targetRoom && <section className="api-card api-operations" id="persisted-research"><div className="api-section-heading"><div><h2>Independent research inspections</h2><p>Record an observation under a named protocol. Labels are human observations, not sensor readings or pathogen claims.</p></div></div>{['super_admin', 'facility_admin'].includes(user.role) && <form className="api-task-form" onSubmit={(event) => void recordResearchInspection(event)}><label>Protocol version<input name="protocol_version" maxLength={64} required placeholder="Enter the approved protocol version" /></label><label>Inspection time<input name="inspected_at" type="datetime-local" required defaultValue={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} /></label><label>Observed condition<select name="condition_label"><option value="clean">Clean</option><option value="moderate">Moderate</option><option value="dirty">Dirty</option></select></label><label>Blinding status<select name="blinding_status"><option value="unknown">Unknown</option><option value="blinded">Blinded</option><option value="unblinded">Unblinded</option></select></label><label>Inspection note<input name="note" maxLength={2000} /></label><button className="button button-primary" disabled={busy}>Record inspection</button></form>}{researchInspections.filter((item) => item.washroom_id === targetRoom.washroom_id).map((item) => <div className="api-operation-row" key={item.id}><div><b>{item.condition_label}</b><small>{item.protocol_version} - {item.blinding_status} - {new Date(item.inspected_at).toLocaleString()}</small></div></div>)}{!researchInspections.some((item) => item.washroom_id === targetRoom.washroom_id) && <p className="api-subtle">No independent inspections recorded for this washroom.</p>}</section>}
       <section className="api-card api-note"><AlertTriangle size={17} /><p>MQ readings are displayed as device-reported ADC/relative sensor values. They are not ppm or laboratory measurements. Any numeric score is an environmental indicator using approved, calibrated MQ-135 input; it is not proof of cleanliness or pathogen absence.</p></section>
     </>}
     <footer className="api-footer">{user.email} · organization-scoped live data · polls every 5 seconds{secondsOld !== null ? ` · last telemetry ${secondsOld}s ago` : ''}</footer>

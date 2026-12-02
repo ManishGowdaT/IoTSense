@@ -158,12 +158,60 @@ class LiveWashroomReadTests(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["items"][0]["value"], 738.0)
         self.assertEqual(result["items"][0]["quality"], "uncalibrated")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["accepted_telemetry_events"], 1)
+        self.assertEqual(result["events_without_observations"], 0)
+        self.assertEqual(result["denominators"][0]["record_count"], 1)
         with self.assertRaises(Exception) as error:
             get_washroom_history(
                 self.other_room_id, now - timedelta(minutes=1), now + timedelta(minutes=1),
                 1, 100, self.auth(self.org_id), self.db,
             )
         self.assertEqual(getattr(error.exception, "status_code", None), 404)
+
+    def test_history_pagination_has_stable_tie_breakers_and_source_denominators(self):
+        score = self.db.scalar(select(HygieneScore).where(HygieneScore.washroom_id == self.room_id))
+        tied = [
+            SensorReading(
+                id=uuid4(), telemetry_event_id=self.event_id, sensor_id=None,
+                sensor_key="bme680", metric="temperature_c", raw_value=Decimal("24.5"),
+                normalized_value=None, unit="Cel", quality="valid",
+                observed_at=score.calculated_at, metadata_json={},
+            )
+            for _ in range(2)
+        ]
+        simulation_event = TelemetryEvent(
+            id=uuid4(), device_id=self.device_id, sequence=6, observed_at=score.calculated_at,
+            firmware_version="sample", source_mode="simulation", payload_hash="d" * 64,
+            validation_result="accepted",
+        )
+        simulation_reading = SensorReading(
+            id=uuid4(), telemetry_event_id=simulation_event.id, sensor_key="mq3",
+            metric="analog_raw", raw_value=Decimal("900"), normalized_value=None, unit="count",
+            quality="valid", observed_at=score.calculated_at, metadata_json={},
+        )
+        self.db.add_all([*tied, simulation_event, simulation_reading])
+        self.db.commit()
+        observed = score.calculated_at.replace(tzinfo=UTC) if score.calculated_at.tzinfo is None else score.calculated_at
+        start, end = observed - timedelta(minutes=1), observed + timedelta(minutes=1)
+        first = get_washroom_history(
+            self.room_id, start, end, 1, 1, self.auth(self.org_id), self.db
+        )
+        first_again = get_washroom_history(
+            self.room_id, start, end, 1, 1, self.auth(self.org_id), self.db
+        )
+        second = get_washroom_history(
+            self.room_id, start, end, 2, 1, self.auth(self.org_id), self.db
+        )
+        self.assertEqual(first["items"][0]["reading_id"], first_again["items"][0]["reading_id"])
+        self.assertNotEqual(first["items"][0]["reading_id"], second["items"][0]["reading_id"])
+        self.assertEqual(first["total"], 3)
+        self.assertEqual(first["accepted_telemetry_events"], 1)
+        all_sources = get_washroom_history(
+            self.room_id, start, end, 1, 10, self.auth(self.org_id), self.db, "all"
+        )
+        self.assertEqual(all_sources["total"], 4)
+        self.assertEqual({row["source_mode"] for row in all_sources["denominators"]}, {"live_hardware", "simulation"})
 
 
 if __name__ == "__main__":

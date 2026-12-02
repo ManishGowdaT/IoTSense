@@ -18,6 +18,7 @@ from app.api.devices import router as devices_router
 from app.api.health import router as health_router
 from app.api.notifications import router as notifications_router
 from app.api.operations import router as operations_router
+from app.api.research import router as research_router
 from app.api.telemetry import legacy_router as telemetry_legacy_router
 from app.api.telemetry import router as telemetry_router
 from app.api.washrooms import router as washrooms_router
@@ -83,6 +84,7 @@ app.include_router(telemetry_legacy_router)
 app.include_router(washrooms_router)
 app.include_router(dashboard_router)
 app.include_router(operations_router, prefix=settings.api_prefix)
+app.include_router(research_router)
 app.include_router(analytics_router)
 app.include_router(notifications_router)
 

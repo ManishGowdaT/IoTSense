@@ -282,6 +282,63 @@ def _analytics_data(
         if completed is not None
     ]
 
+    observation_counts_query = (
+        select(
+            TelemetryEvent.source_mode,
+            SensorReading.quality,
+            func.count(SensorReading.id).label("record_count"),
+        )
+        .join(TelemetryEvent, TelemetryEvent.id == SensorReading.telemetry_event_id)
+        .join(Device, Device.id == TelemetryEvent.device_id)
+        .where(
+            Device.washroom_id.in_(scoped),
+            TelemetryEvent.validation_result == "accepted",
+            TelemetryEvent.observed_at >= start,
+            TelemetryEvent.observed_at < end,
+        )
+        .group_by(TelemetryEvent.source_mode, SensorReading.quality)
+        .order_by(TelemetryEvent.source_mode, SensorReading.quality)
+    )
+    if source_mode:
+        observation_counts_query = observation_counts_query.where(TelemetryEvent.source_mode == source_mode)
+    observation_denominators = [
+        {
+            "source_mode": row.source_mode,
+            "quality": row.quality,
+            "record_count": int(row.record_count),
+        }
+        for row in db.execute(observation_counts_query)
+    ]
+    observation_record_count = sum(row["record_count"] for row in observation_denominators)
+    telemetry_event_query = (
+        select(func.count(TelemetryEvent.id))
+        .select_from(TelemetryEvent)
+        .join(Device, Device.id == TelemetryEvent.device_id)
+        .where(
+            Device.washroom_id.in_(scoped),
+            TelemetryEvent.validation_result == "accepted",
+            TelemetryEvent.observed_at >= start,
+            TelemetryEvent.observed_at < end,
+        )
+    )
+    events_with_readings_query = (
+        select(func.count(func.distinct(TelemetryEvent.id)))
+        .select_from(TelemetryEvent)
+        .join(Device, Device.id == TelemetryEvent.device_id)
+        .join(SensorReading, SensorReading.telemetry_event_id == TelemetryEvent.id)
+        .where(
+            Device.washroom_id.in_(scoped),
+            TelemetryEvent.validation_result == "accepted",
+            TelemetryEvent.observed_at >= start,
+            TelemetryEvent.observed_at < end,
+        )
+    )
+    if source_mode:
+        telemetry_event_query = telemetry_event_query.where(TelemetryEvent.source_mode == source_mode)
+        events_with_readings_query = events_with_readings_query.where(TelemetryEvent.source_mode == source_mode)
+    telemetry_event_count = int(db.scalar(telemetry_event_query) or 0)
+    events_with_readings = int(db.scalar(events_with_readings_query) or 0)
+
     total = len(points)
     offset = (page - 1) * page_size
     return {
@@ -307,6 +364,14 @@ def _analytics_data(
             if response_seconds
             else None,
             "completed_task_durations": len(task_seconds),
+            "observation_records": observation_record_count,
+            "observation_denominators": observation_denominators,
+            "accepted_telemetry_events": telemetry_event_count,
+            "events_with_observations": events_with_readings,
+            "events_without_observations": max(0, telemetry_event_count - events_with_readings),
+            "event_observation_coverage_percent": round(100 * events_with_readings / telemetry_event_count, 1)
+            if telemetry_event_count
+            else None,
             "average_cleaning_task_seconds": round(sum(task_seconds) / len(task_seconds), 1)
             if task_seconds
             else None,
