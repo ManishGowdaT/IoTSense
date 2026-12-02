@@ -7,6 +7,7 @@
 
 - Reviewed the active Phase 0–12 roadmap, Phase 4 calibration record, Phase 5 scoring record, and Phase 9 inspection/export contract.
 - Added `Field-Evaluation-Protocol-DRAFT.md` as a review aid. It defines provenance and leakage controls, reporting denominators, reproducibility artifacts, and decisions the research owner must approve before protocol freeze.
+- Added `Evaluation-Intake-Worksheet.md` to capture those decisions consistently, including the M1–M4 register, independent label process, held-out split, metrics, data provenance, and release checklist. It contains no default research parameters or results.
 - Updated the phase crosswalk and active roadmap to identify Phase 12 as started for preparation, while clearly retaining the acceptance gate as pending.
 
 ## Evidence and blockers

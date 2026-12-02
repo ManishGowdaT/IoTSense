@@ -52,3 +52,5 @@ Phase 0 acceptance passed on 1 December 2026: the configured permanent PostgreSQ
 
 Phase 12 preparation began on 2 December 2026: a draft field-evaluation protocol now records provenance/leakage controls and unresolved owner decisions. It is not frozen or approved. The roadmap only defines historical comparator M2; M1, M3, and M4 are unspecified, and no eligible real held-out labeled dataset exists in the reviewed records. No field results are claimed. Phase 12 acceptance remains pending; see `docs/phase-12/Implementation-Record.md` and `docs/phase-12/Field-Evaluation-Protocol-DRAFT.md`.
 
+The Phase 12 intake worksheet now captures the approvals, fixed model definitions, labels, split, analysis, source digests, and handover checks needed to proceed without guessing research parameters. It is a preparation aid only; completing it does not establish acceptance. See `docs/phase-12/Evaluation-Intake-Worksheet.md`.
+
