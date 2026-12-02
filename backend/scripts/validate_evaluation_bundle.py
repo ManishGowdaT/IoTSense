@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -28,6 +29,25 @@ EXPECTED_ARTIFACTS = {
 }
 PHYSICAL_RECORDS = {"sensor_reading", "hygiene_score"}
 HUMAN_RECORDS = {"research_inspection", "cleaning_confirmation"}
+MAX_EXPORT_CSV_BYTES = 32_000_000
+MAX_EXPORT_ROWS = 50_000
+EXPORT_COLUMNS = [
+    "record_type",
+    "record_id",
+    "washroom_id",
+    "observed_at_utc",
+    "source_mode",
+    "quality",
+    "sensor_key",
+    "metric",
+    "value",
+    "unit",
+    "algorithm_version",
+    "classification",
+    "protocol_version",
+    "inspection_label",
+    "blinding_status",
+]
 
 
 class BundleError(ValueError):
@@ -40,6 +60,16 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _aware_datetime(value: str, description: str) -> datetime:
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError) as exc:
+        raise BundleError(f"Invalid {description} timestamp.") from exc
+    if result.tzinfo is None or result.utcoffset() is None:
+        raise BundleError(f"{description.capitalize()} timestamp has no timezone.")
+    return result.astimezone(UTC)
 
 
 def _bundle_file(root: Path, relative: str) -> Path:
@@ -74,7 +104,7 @@ def _validate_schema(manifest: dict[str, Any]) -> None:
         from jsonschema import Draft202012Validator, FormatChecker
     except ImportError as exc:
         raise BundleError(
-            'Install the backend development dependencies first: '
+            "Install the backend development dependencies first: "
             'python -m pip install -e ".[dev]" (run from backend/).'
         ) from exc
     try:
@@ -129,19 +159,36 @@ def _verify_checksum_file(root: Path) -> set[str]:
     return actual_files
 
 
-def _verify_research_export(archive_path: Path, expected_digest: str) -> None:
+def _verify_research_export(
+    archive_path: Path, source_dataset: dict[str, Any]
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
     if not archive_path.is_file():
         raise BundleError("The source research export archive does not exist.")
-    if _sha256(archive_path) != expected_digest.lower():
+    if _sha256(archive_path) != source_dataset["sha256"].lower():
         raise BundleError("Source research export SHA-256 does not match the manifest.")
     try:
         with zipfile.ZipFile(archive_path) as archive:
-            if set(archive.namelist()) != {"data.csv", "manifest.json"}:
+            names = archive.namelist()
+            if len(names) != 2 or set(names) != {"data.csv", "manifest.json"}:
                 raise BundleError("Source export must contain exactly data.csv and manifest.json.")
+            csv_info = archive.getinfo("data.csv")
+            manifest_info = archive.getinfo("manifest.json")
+            if csv_info.file_size > MAX_EXPORT_CSV_BYTES:
+                raise BundleError("Source export CSV exceeds the 32 MB safety limit.")
+            if manifest_info.file_size > 1_000_000:
+                raise BundleError("Source export manifest exceeds the 1 MB safety limit.")
             csv_bytes = archive.read("data.csv")
             export_manifest = json.loads(archive.read("manifest.json"))
-    except (OSError, zipfile.BadZipFile, KeyError, json.JSONDecodeError) as exc:
+    except (OSError, RuntimeError, zipfile.BadZipFile, KeyError, json.JSONDecodeError) as exc:
         raise BundleError(f"Could not read the source research export: {exc}") from exc
+    if not isinstance(export_manifest, dict):
+        raise BundleError("Source export manifest root must be an object.")
+    export_start = _aware_datetime(export_manifest.get("from_utc"), "export start")
+    export_end = _aware_datetime(export_manifest.get("to_utc_exclusive"), "export end")
+    declared_start = _aware_datetime(source_dataset["collection_start_utc"], "collection start")
+    declared_end = _aware_datetime(source_dataset["collection_end_utc"], "collection end")
+    if export_start >= export_end or declared_start != export_start or declared_end != export_end:
+        raise BundleError("Source dataset collection interval disagrees with the export manifest.")
     if hashlib.sha256(csv_bytes).hexdigest() != export_manifest.get("csv_sha256"):
         raise BundleError("The source export's CSV digest does not match its manifest.")
     if export_manifest.get("source_modes") != ["live_hardware"]:
@@ -150,16 +197,30 @@ def _verify_research_export(archive_path: Path, expected_digest: str) -> None:
     try:
         text = csv_bytes.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text, newline=""))
+        if reader.fieldnames != EXPORT_COLUMNS:
+            raise BundleError(
+                "Source export CSV columns do not match the research-export contract."
+            )
         rows = list(reader)
     except (UnicodeDecodeError, csv.Error) as exc:
         raise BundleError(f"Source export CSV is invalid: {exc}") from exc
-    if not rows or len(rows) != export_manifest.get("record_count"):
+    declared_rows = export_manifest.get("record_count")
+    if (
+        not rows
+        or len(rows) > MAX_EXPORT_ROWS
+        or type(declared_rows) is not int
+        or len(rows) != declared_rows
+    ):
         raise BundleError("Source export is empty or its row count disagrees with its manifest.")
     types_seen: set[str] = set()
     labels_seen: set[str] = set()
     counts_by_type: dict[str, int] = {}
     seen_records: set[tuple[str, str]] = set()
+    sensor_records: dict[str, dict[str, str]] = {}
+    inspection_records: dict[str, dict[str, str]] = {}
     for number, row in enumerate(rows, 2):
+        if None in row or any(value is None for value in row.values()):
+            raise BundleError(f"Row {number} has the wrong number of CSV fields.")
         record_type = row.get("record_type", "")
         source_mode = row.get("source_mode", "")
         if record_type in PHYSICAL_RECORDS and source_mode != "live_hardware":
@@ -173,14 +234,20 @@ def _verify_research_export(archive_path: Path, expected_digest: str) -> None:
             raise BundleError(f"Row {number} has an unsupported record type: {record_type!r}")
         if not row.get("record_id") or not row.get("washroom_id") or not row.get("observed_at_utc"):
             raise BundleError(f"Row {number} is missing record identity/time fields.")
+        observed_at = _aware_datetime(row["observed_at_utc"], f"row {number} observation")
+        if observed_at < export_start or observed_at >= export_end:
+            raise BundleError(f"Row {number} timestamp falls outside the exported interval.")
         record_identity = (record_type, row["record_id"])
         if record_identity in seen_records:
             raise BundleError(f"Row {number} duplicates a record identity.")
         seen_records.add(record_identity)
         types_seen.add(record_type)
         counts_by_type[record_type] = counts_by_type.get(record_type, 0) + 1
+        if record_type == "sensor_reading":
+            sensor_records[row["record_id"]] = row
         if record_type == "research_inspection":
             labels_seen.add(row.get("inspection_label", ""))
+            inspection_records[row["record_id"]] = row
 
     if "sensor_reading" not in types_seen or "research_inspection" not in types_seen:
         raise BundleError(
@@ -191,6 +258,139 @@ def _verify_research_export(archive_path: Path, expected_digest: str) -> None:
         raise BundleError("Research inspections are missing or contain unsupported labels.")
     if counts_by_type != export_manifest.get("record_counts_by_type"):
         raise BundleError("Source export record counts by type disagree with its manifest.")
+    return sensor_records, inspection_records
+
+
+def _verify_split_and_predictions(
+    root: Path,
+    manifest: dict[str, Any],
+    sensor_records: dict[str, dict[str, str]],
+    inspection_records: dict[str, dict[str, str]],
+) -> None:
+    split_path = _bundle_file(root, "split/assignments.csv")
+    with split_path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != ["group_id", "partition"]:
+            raise BundleError("split/assignments.csv must have group_id,partition columns.")
+        assignments: dict[str, str] = {}
+        for line_number, row in enumerate(reader, 2):
+            group_id = (row.get("group_id") or "").strip()
+            partition = (row.get("partition") or "").strip()
+            if not group_id or partition not in {"development", "held_out"}:
+                raise BundleError(f"Invalid split assignment on row {line_number}.")
+            if group_id in assignments:
+                raise BundleError(f"Duplicate split group on row {line_number}.")
+            assignments[group_id] = partition
+    if set(assignments.values()) != {"development", "held_out"}:
+        raise BundleError("Split assignments must include development and held_out groups.")
+
+    predictions_path = _bundle_file(root, "predictions.csv")
+    required_columns = [
+        "evaluation_unit_id",
+        "group_id",
+        "model_key",
+        "independent_label",
+        "prediction",
+        "unavailable_reason",
+        "model_source_revision",
+        "inspection_record_id",
+        "sensor_record_ids_json",
+    ]
+    evaluation_models: dict[str, set[str]] = {}
+    evaluation_groups: dict[str, str] = {}
+    seen_pairs: set[tuple[str, str]] = set()
+    scored_counts = {key: 0 for key in ("M1", "M2", "M3", "M4")}
+    allowed_labels = {"clean", "moderate", "dirty"}
+    with predictions_path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != required_columns:
+            raise BundleError("predictions.csv columns do not match the documented bundle format.")
+        for line_number, row in enumerate(reader, 2):
+            unit_id = (row.get("evaluation_unit_id") or "").strip()
+            inspection_id = (row.get("inspection_record_id") or "").strip()
+            group_id = (row.get("group_id") or "").strip()
+            model_key = (row.get("model_key") or "").strip()
+            if not unit_id or unit_id != inspection_id or model_key not in scored_counts:
+                raise BundleError(
+                    f"Invalid unit, inspection, or model key on predictions row {line_number}."
+                )
+            if assignments.get(group_id) != "held_out":
+                raise BundleError(
+                    f"Predictions row {line_number} is not assigned to a held-out group."
+                )
+            inspection = inspection_records.get(inspection_id)
+            if inspection is None:
+                raise BundleError(
+                    f"Predictions row {line_number} references no exported inspection."
+                )
+            label = (row.get("independent_label") or "").strip()
+            if label not in allowed_labels or label != inspection.get("inspection_label"):
+                raise BundleError(
+                    f"Predictions row {line_number} label disagrees with the source inspection."
+                )
+            if (
+                not row.get("model_source_revision")
+                or row["model_source_revision"] != manifest["models"][model_key]["source_revision"]
+            ):
+                raise BundleError(
+                    f"Predictions row {line_number} model version is not the frozen version."
+                )
+            try:
+                sensor_ids = json.loads(row.get("sensor_record_ids_json") or "")
+            except json.JSONDecodeError as exc:
+                raise BundleError(
+                    f"Invalid sensor-record list on predictions row {line_number}."
+                ) from exc
+            if (
+                not isinstance(sensor_ids, list)
+                or not sensor_ids
+                or any(not isinstance(sensor_id, str) for sensor_id in sensor_ids)
+                or len(sensor_ids) != len(set(sensor_ids))
+            ):
+                raise BundleError(f"Invalid sensor-record list on predictions row {line_number}.")
+            if any(
+                sensor_id not in sensor_records
+                or sensor_records[sensor_id].get("washroom_id") != inspection.get("washroom_id")
+                for sensor_id in sensor_ids
+            ):
+                raise BundleError(
+                    f"Predictions row {line_number} references unrelated sensor readings."
+                )
+
+            prediction = (row.get("prediction") or "").strip()
+            unavailable_reason = (row.get("unavailable_reason") or "").strip()
+            if bool(prediction) == bool(unavailable_reason):
+                raise BundleError(
+                    f"Predictions row {line_number} needs exactly one prediction or "
+                    "unavailable reason."
+                )
+            if prediction:
+                if prediction not in allowed_labels:
+                    raise BundleError(f"Invalid prediction class on row {line_number}.")
+                scored_counts[model_key] += 1
+
+            pair = (unit_id, model_key)
+            if pair in seen_pairs:
+                raise BundleError(
+                    f"Duplicate evaluation-unit/model row on predictions row {line_number}."
+                )
+            seen_pairs.add(pair)
+            evaluation_models.setdefault(unit_id, set()).add(model_key)
+            prior_group = evaluation_groups.setdefault(unit_id, group_id)
+            if prior_group != group_id:
+                raise BundleError(f"Evaluation unit {unit_id} maps to multiple split groups.")
+
+    if not evaluation_models:
+        raise BundleError("predictions.csv contains no held-out evaluation rows.")
+    if any(models != set(scored_counts) for models in evaluation_models.values()):
+        raise BundleError(
+            "Every held-out evaluation unit must include one row for each M1–M4 model."
+        )
+    denominators = manifest["denominators"]
+    if len(evaluation_models) != denominators["matched_labels"]:
+        raise BundleError("Matched-label denominator disagrees with predictions.csv.")
+    if scored_counts != denominators["scored_by_model"]:
+        raise BundleError("Per-model scored denominators disagree with predictions.csv.")
 
 
 def validate_bundle(bundle_dir: Path, source_archive: Path) -> None:
@@ -218,13 +418,27 @@ def validate_bundle(bundle_dir: Path, source_archive: Path) -> None:
         "analysis.environment_lock_sha256": manifest["analysis"]["environment_lock_path"],
         **EXPECTED_ARTIFACTS,
     }
+    for model_key, model in manifest["models"].items():
+        digest_key = f"{model_key}.configuration_sha256"
+        referenced[digest_key] = model["configuration_sha256"]
+        file_paths[digest_key] = model["configuration_path"]
+    referenced_paths = list(file_paths.values())
+    if len(referenced_paths) != len(set(referenced_paths)):
+        raise BundleError("Each manifest digest must reference a distinct bundle file.")
+    if {"manifest.json", "checksums.sha256"} & set(referenced_paths):
+        raise BundleError("Manifest digests cannot recursively reference manifest/checksum files.")
     for key, relative in file_paths.items():
         path = _bundle_file(root, relative)
         if _sha256(path) != referenced[key].lower():
             raise BundleError(f"Manifest digest mismatch for {relative}.")
 
     _verify_checksum_file(root)
-    _verify_research_export(source_archive, manifest["source_dataset"]["sha256"])
+    if source_archive.name != manifest["source_dataset"]["archive_name"]:
+        raise BundleError("Source archive filename does not match the manifest.")
+    sensor_records, inspection_records = _verify_research_export(
+        source_archive, manifest["source_dataset"]
+    )
+    _verify_split_and_predictions(root, manifest, sensor_records, inspection_records)
 
     denominators = manifest["denominators"]
     if denominators["eligible"] > denominators["collected"]:
@@ -232,8 +446,7 @@ def validate_bundle(bundle_dir: Path, source_archive: Path) -> None:
     if denominators["matched_labels"] > denominators["eligible"]:
         raise BundleError("Matched-label denominator cannot exceed eligible records.")
     if any(
-        count > denominators["matched_labels"]
-        for count in denominators["scored_by_model"].values()
+        count > denominators["matched_labels"] for count in denominators["scored_by_model"].values()
     ):
         raise BundleError("A model's scored denominator cannot exceed matched labels.")
 

@@ -17,10 +17,10 @@
     "physical_source_only": null
   },
   "models": {
-    "M1": {"definition": null, "source_revision": null, "configuration_sha256": null},
-    "M2": {"definition": null, "source_revision": null, "configuration_sha256": null},
-    "M3": {"definition": null, "source_revision": null, "configuration_sha256": null},
-    "M4": {"definition": null, "source_revision": null, "configuration_sha256": null}
+    "M1": {"definition": null, "source_revision": null, "configuration_sha256": null, "configuration_path": null},
+    "M2": {"definition": null, "source_revision": null, "configuration_sha256": null, "configuration_path": null},
+    "M3": {"definition": null, "source_revision": null, "configuration_sha256": null, "configuration_path": null},
+    "M4": {"definition": null, "source_revision": null, "configuration_sha256": null, "configuration_path": null}
   },
   "reference_labels": {
     "rubric_version": null,
