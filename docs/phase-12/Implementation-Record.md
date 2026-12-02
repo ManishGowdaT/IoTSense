@@ -13,6 +13,7 @@
 - Added a Draft 2020-12 metrics-summary schema. The validator cross-checks the frozen metric names/endpoint, matched and per-model denominators, and coverage against the held-out prediction rows; metric formulas/values remain protocol-defined and are not recalculated by this packaging tool.
 - Added `backend/scripts/validate_evaluation_bundle.py` to check completed manifest/schema conformance, bundle-relative file safety, model/protocol/split/environment/artifact hashes, checksum-list coverage, source-export SHA/CSV manifest consistency, and reject simulator/sample tags or missing raw physical/independent label records. It cross-checks prediction rows against held-out groups, source sensor/inspection IDs, model revisions, labels, and score denominators. It does not verify declared approval, true physical origin, actual assessor blinding, sensor validity, protocol-defined matching windows, or statistical correctness.
 - Hardened malformed-package handling with exact export/prediction/split CSV headers, duplicate-ID checks, source-label joins, time-window checks, explicit unavailable reasons, all-model-per-unit coverage, ZIP/CSV/file-count bounds, and safer path/error handling.
+- Fixed source-export ZIP handling so `manifest.json` is read while the archive is still open; otherwise valid evaluation exports failed after archive closure. This is a code correction only; no real evaluation bundle was available for end-to-end validation.
 - Updated the phase crosswalk and active roadmap to identify Phase 12 as started for preparation, while clearly retaining the acceptance gate as pending.
 
 ## Evidence and blockers
@@ -30,3 +31,4 @@
 ## Acceptance status
 
 **Phase 12 is not accepted.** The draft requires owner review and approval, exact M1–M4 definitions, frozen evaluation rules, accepted dependencies, and a real held-out dataset with independent labels. Once those gates pass, run the bundle validator, execute the protocol, and save the reproducible evaluation bundle before declaring handover complete.
+
