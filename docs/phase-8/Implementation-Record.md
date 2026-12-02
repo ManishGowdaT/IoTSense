@@ -17,12 +17,13 @@
 - `backend/.venv/Scripts/python.exe -m pytest backend/tests/test_operations.py -q`: 6 passed, including independent verifier enforcement, rework reopening, task state enforcement and rejection of simulated/uncalibrated recovery evidence.
 - `frontend/npm test -- --run`: 42 passed.
 - `frontend/npm run build`: TypeScript check and Vite production build passed.
-- PostgreSQL migration execution, role-separated acceptance in a running browser, and recovery calculations from approved calibrated physical field scores were not performed in this implementation run.
+- GitHub Actions backend CI has since upgraded its disposable PostgreSQL service through migration `0007`, checked schema parity, downgraded to `0003`, upgraded back to head, and checked parity again. This verifies migration `0006` execution in that disposable environment, but does not change or verify the user's database.
 
 ## Acceptance gates still open
 
-1. Apply migration 0006 to a disposable PostgreSQL database and verify Alembic upgrade/schema parity before applying it to any retained database.
+1. **Disposable migration gate passed in GitHub Actions:** migration 0006 and later revisions upgraded successfully, with schema parity verified before and after rollback/re-upgrade. Query Alembic state and back up the intended retained database before a separate local upgrade.
 2. Complete a task as the assigned staff member, verify that same staff member cannot self-confirm, then confirm or request rework as a different authorized facility reviewer. Check both the event history and audit log.
 3. Verify ERI remains unavailable/zero-coverage before qualifying observations and only records the first subsequent valid live classified-clean backend score after independent confirmation. Confirm simulation and invalid-quality records remain excluded.
 4. Complete the Phase 5 calibration/score-band and Phase 6–7 acceptance gates on which operational score-based recovery evidence depends.
 5. Perform live multi-role/browser verification. No physical hardware behavior or research outcome is claimed by this software record.
+

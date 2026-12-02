@@ -1,6 +1,6 @@
 # Phase 6 Implementation Record — Alert State Machine
 
-**Status:** Code implemented. Phase 6 acceptance remains pending PostgreSQL migration and concurrency verification, plus approved live calibration evidence.
+**Status:** Code implemented. CI has verified migrations through 0007 on disposable PostgreSQL. Phase 6 acceptance remains pending PostgreSQL concurrency verification and approved live calibration evidence.
 
 **Date:** 1 December 2026
 
@@ -32,8 +32,9 @@
 - Full backend suite: **83 passed, 1 skipped, 19 subtests passed**. The skip is the existing optional shared Redis integration.
 - Ruff passed on new state-machine/model/migration/tests and app lifecycle files. The touched legacy telemetry route/tests passed with the repository's existing FastAPI `B008` and `E501` exceptions applied.
 - PostgreSQL Alembic offline SQL generation reaches revision `0005_washroom_alert_state` and includes the new table and uniqueness constraint.
+- GitHub Actions backend CI has since run migrations through `0007` on its disposable PostgreSQL service, checked ORM/schema parity, downgraded to `0003`, upgraded to head, and checked parity again. This verifies migration `0005` executes in the CI PostgreSQL environment; it does not verify lock contention or the user's retained database.
 - PostgreSQL lock contention was not exercised in this local SQLite test run. The code uses PostgreSQL `INSERT ... ON CONFLICT DO NOTHING`, per-washroom `SELECT ... FOR UPDATE`, and the database uniqueness constraints; the PostgreSQL multi-process concurrency acceptance check remains outstanding.
-- Migration 0005 has not been applied to any database in this turn; offline SQL generation does not prove runtime migration success.
+- Migration 0005 was not applied to the user's database. Do not infer its state from CI; query Alembic current before any local upgrade.
 - No approved real calibration or physical threshold/recovery behavior was verified. No physical or research result is claimed.
 
 ## Acceptance remains pending
@@ -41,3 +42,4 @@
 To enable the feature in the local project, from PowerShell run `cd "C:\Users\Manish gowda\Downloads\IoTSense\backend"` followed by `..\.venv\Scripts\python.exe -m alembic upgrade head`. This is an additive migration; do not reset the database.
 
 For acceptance, apply migration 0005 to a disposable PostgreSQL database and verify schema parity; run parallel telemetry transactions targeting one washroom and confirm exactly one state row/incident per episode; exercise 120-second persistent deterioration, recovery and device silence against approved live sensor evidence; verify alert, unavailable, recovered events and notification behavior across API restart. Phase 6 must remain unaccepted until those checks pass.
+
