@@ -10,9 +10,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: iotsense-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,6 +36,7 @@ jobs:
 
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -75,13 +81,18 @@ jobs:
         working-directory: backend
       - run: alembic upgrade head
         working-directory: backend
+      - run: alembic check
+        working-directory: backend
       - run: alembic downgrade 0003_incident_deduplication && alembic upgrade head
+        working-directory: backend
+      - run: alembic check
         working-directory: backend
       - run: pip-audit
         working-directory: backend
 
   gateway:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -94,6 +105,7 @@ jobs:
 
   firmware-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: arduino/setup-arduino-cli@v2
