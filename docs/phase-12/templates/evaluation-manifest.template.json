@@ -6,7 +6,8 @@
     "version": null,
     "approved_by": null,
     "approved_at_utc": null,
-    "sha256": null
+    "sha256": null,
+    "artifact_path": null
   },
   "source_dataset": {
     "archive_name": null,
@@ -38,7 +39,8 @@
     "metrics": [],
     "uncertainty_method": null,
     "code_revision": null,
-    "environment_lock_sha256": null
+    "environment_lock_sha256": null,
+    "environment_lock_path": null
   },
   "denominators": {
     "collected": null,
