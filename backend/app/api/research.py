@@ -114,8 +114,6 @@ def _inspection_data(row: ResearchInspection) -> dict:
         "protocol_version": row.protocol_version,
         "condition_label": row.condition_label,
         "blinding_status": row.blinding_status,
-        "note": row.note,
-        "evidence_reference": row.evidence_reference,
     }
 
 

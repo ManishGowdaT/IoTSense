@@ -10,13 +10,16 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+from starlette.requests import Request
 
-from app.api.auth import AuthContext
+from app.api.auth import AuthContext, _digest, require_csrf
+from app.api.auth import settings as auth_settings
 from app.api.research import (
     ResearchInspectionRequest,
     create_inspection,
     export_research_bundle,
     list_inspections,
+    router,
 )
 from app.db.base import Base
 from app.models import (
@@ -41,7 +44,11 @@ class ResearchWorkflowTests(unittest.TestCase):
         self.now = datetime.now(UTC).replace(microsecond=0)
         self.org = Organization(id=uuid4(), name="Org", status="active")
         self.facility = Facility(
-            id=uuid4(), organization_id=self.org.id, name="Facility", timezone="UTC", status="active"
+            id=uuid4(),
+            organization_id=self.org.id,
+            name="Facility",
+            timezone="UTC",
+            status="active",
         )
         self.room = Washroom(
             id=uuid4(), facility_id=self.facility.id, name="Washroom 1", status="active"
@@ -55,16 +62,23 @@ class ResearchWorkflowTests(unittest.TestCase):
 
     def user(self, email: str, role: str) -> User:
         return User(
-            id=uuid4(), organization_id=self.org.id, email_normalized=email,
-            display_name=role, role=role, status="active",
+            id=uuid4(),
+            organization_id=self.org.id,
+            email_normalized=email,
+            display_name=role,
+            role=role,
+            status="active",
         )
 
     def auth(self, user: User) -> AuthContext:
         return AuthContext(
             user,
             UserSession(
-                id=uuid4(), user_id=user.id, token_hash=uuid4().hex,
-                csrf_token_hash=uuid4().hex, expires_at=self.now + timedelta(hours=1),
+                id=uuid4(),
+                user_id=user.id,
+                token_hash=uuid4().hex,
+                csrf_token_hash=uuid4().hex,
+                expires_at=self.now + timedelta(hours=1),
             ),
         )
 
@@ -84,10 +98,14 @@ class ResearchWorkflowTests(unittest.TestCase):
         result = create_inspection(request, self.admin_auth, self.db)
         self.assertEqual(result["condition_label"], "moderate")
         self.assertEqual(result["protocol_version"], "washroom-check-v2")
-        self.assertEqual(self.db.query(AuditLog).filter_by(action="research.inspection.create").count(), 1)
+        self.assertEqual(
+            self.db.query(AuditLog).filter_by(action="research.inspection.create").count(), 1
+        )
         page = list_inspections(None, None, None, self.room.id, 1, 10, self.viewer_auth, self.db)
         self.assertEqual(page["total"], 1)
         self.assertEqual(page["items"][0]["id"], result["id"])
+        self.assertNotIn("note", page["items"][0])
+        self.assertNotIn("evidence_reference", page["items"][0])
 
     def test_maintenance_user_cannot_create_and_other_tenant_is_hidden(self):
         staff = self.user("staff@example.com", "maintenance_staff")
@@ -96,8 +114,11 @@ class ResearchWorkflowTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as denied:
             create_inspection(
                 ResearchInspectionRequest(
-                    washroom_id=self.room.id, inspected_at=self.now,
-                    protocol_version="v1", condition_label="clean", blinding_status="blinded",
+                    washroom_id=self.room.id,
+                    inspected_at=self.now,
+                    protocol_version="v1",
+                    condition_label="clean",
+                    blinding_status="blinded",
                 ),
                 self.auth(staff),
                 self.db,
@@ -108,44 +129,95 @@ class ResearchWorkflowTests(unittest.TestCase):
             0,
         )
 
+    def test_inspection_post_requires_valid_csrf_cookie_and_header(self):
+        token = "phase9-csrf-token"
+        self.admin_auth.session.csrf_token_hash = _digest(token)
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/research/inspections",
+            "headers": [(b"cookie", f"{auth_settings.csrf_cookie_name}={token}".encode())],
+        }
+        request = Request(scope)
+        route = next(
+            route
+            for route in router.routes
+            if getattr(route, "path", "") == "/api/v1/research/inspections"
+        )
+        self.assertIs(route.dependant.dependencies[0].call, require_csrf)
+        with self.assertRaises(HTTPException) as rejected:
+            require_csrf(request, self.admin_auth, None)
+        self.assertEqual(rejected.exception.status_code, 403)
+        self.assertIs(require_csrf(request, self.admin_auth, token), self.admin_auth)
+
     def test_export_is_reproducible_scoped_and_excludes_free_text_and_simulation_by_default(self):
         device = Device(
-            id=uuid4(), washroom_id=self.room.id, name="Device", device_key_hash="a" * 64,
+            id=uuid4(),
+            washroom_id=self.room.id,
+            name="Device",
+            device_key_hash="a" * 64,
             status="online",
         )
         self.db.add(device)
         self.db.flush()
         for sequence, source in ((1, "live_hardware"), (2, "simulation")):
             event = TelemetryEvent(
-                id=uuid4(), device_id=device.id, sequence=sequence,
-                observed_at=self.now - timedelta(minutes=2), firmware_version="0.2",
-                source_mode=source, payload_hash=str(sequence) * 64, validation_result="accepted",
+                id=uuid4(),
+                device_id=device.id,
+                sequence=sequence,
+                observed_at=self.now - timedelta(minutes=2),
+                firmware_version="0.2",
+                source_mode=source,
+                payload_hash=str(sequence) * 64,
+                validation_result="accepted",
             )
             self.db.add(event)
             self.db.flush()
             self.db.add(
                 SensorReading(
-                    id=uuid4(), telemetry_event_id=event.id, sensor_key="mq135",
-                    metric="analog_raw", raw_value=512, normalized_value=None,
-                    unit="count", quality="uncalibrated", observed_at=event.observed_at,
+                    id=uuid4(),
+                    telemetry_event_id=event.id,
+                    sensor_key="mq135",
+                    metric="analog_raw",
+                    raw_value=512,
+                    normalized_value=None,
+                    unit="count",
+                    quality="uncalibrated",
+                    observed_at=event.observed_at,
                     metadata_json={},
                 )
             )
         self.db.add(
             ResearchInspection(
-                id=uuid4(), washroom_id=self.room.id, inspector_user_id=self.admin.id,
-                inspected_at=self.now, protocol_version="v1", condition_label="clean",
-                blinding_status="blinded", note="PRIVATE NOTE", evidence_reference="private-ref",
+                id=uuid4(),
+                washroom_id=self.room.id,
+                inspector_user_id=self.admin.id,
+                inspected_at=self.now,
+                protocol_version="v1",
+                condition_label="clean",
+                blinding_status="blinded",
+                note="PRIVATE NOTE",
+                evidence_reference="private-ref",
             )
         )
         self.db.commit()
         first = export_research_bundle(
-            self.now - timedelta(hours=1), self.now + timedelta(seconds=1),
-            None, self.room.id, False, self.admin_auth, self.db,
+            self.now - timedelta(hours=1),
+            self.now + timedelta(seconds=1),
+            None,
+            self.room.id,
+            False,
+            self.admin_auth,
+            self.db,
         )
         second = export_research_bundle(
-            self.now - timedelta(hours=1), self.now + timedelta(seconds=1),
-            None, self.room.id, False, self.admin_auth, self.db,
+            self.now - timedelta(hours=1),
+            self.now + timedelta(seconds=1),
+            None,
+            self.room.id,
+            False,
+            self.admin_auth,
+            self.db,
         )
         self.assertEqual(first.body, second.body)
         with zipfile.ZipFile(io.BytesIO(first.body)) as archive:
