@@ -1,0 +1,58 @@
+{
+  "format": "iotsense-field-evaluation-manifest-draft-v1",
+  "evaluation_status": "not_started",
+  "protocol": {
+    "id": null,
+    "version": null,
+    "approved_by": null,
+    "approved_at_utc": null,
+    "sha256": null
+  },
+  "source_dataset": {
+    "archive_name": null,
+    "sha256": null,
+    "collection_start_utc": null,
+    "collection_end_utc": null,
+    "physical_source_only": null
+  },
+  "models": {
+    "M1": {"definition": null, "source_revision": null, "configuration_sha256": null},
+    "M2": {"definition": null, "source_revision": null, "configuration_sha256": null},
+    "M3": {"definition": null, "source_revision": null, "configuration_sha256": null},
+    "M4": {"definition": null, "source_revision": null, "configuration_sha256": null}
+  },
+  "reference_labels": {
+    "rubric_version": null,
+    "independent_of_sensor_output": null,
+    "blinding_process": null,
+    "matching_rule": null
+  },
+  "split": {
+    "unit": null,
+    "rule": null,
+    "locked_before_held_out_label_access": null,
+    "assignment_sha256": null
+  },
+  "analysis": {
+    "primary_endpoint": null,
+    "metrics": [],
+    "uncertainty_method": null,
+    "code_revision": null,
+    "environment_lock_sha256": null
+  },
+  "denominators": {
+    "collected": null,
+    "eligible": null,
+    "matched_labels": null,
+    "scored_by_model": null,
+    "exclusions_by_reason": {}
+  },
+  "artifacts": {
+    "predictions_sha256": null,
+    "metrics_sha256": null,
+    "report_sha256": null
+  },
+  "limitations": [
+    "Template only. No protocol approval, eligible held-out field dataset, evaluation, or result is represented."
+  ]
+}

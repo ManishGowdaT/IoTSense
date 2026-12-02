@@ -54,3 +54,5 @@ Phase 12 preparation began on 2 December 2026: a draft field-evaluation protocol
 
 The Phase 12 intake worksheet now captures the approvals, fixed model definitions, labels, split, analysis, source digests, and handover checks needed to proceed without guessing research parameters. It is a preparation aid only; completing it does not establish acceptance. See `docs/phase-12/Evaluation-Intake-Worksheet.md`.
 
+A draft bundle format and machine-readable pending manifest template now define the eventual integrity-checked handover artifact structure. They contain no measured data or results and do not resolve the protocol decisions. See `docs/phase-12/Bundle-Format-DRAFT.md`.
+
