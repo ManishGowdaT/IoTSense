@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import zipfile
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -31,6 +32,8 @@ PHYSICAL_RECORDS = {"sensor_reading", "hygiene_score"}
 HUMAN_RECORDS = {"research_inspection", "cleaning_confirmation"}
 MAX_EXPORT_CSV_BYTES = 32_000_000
 MAX_EXPORT_ROWS = 50_000
+MAX_BUNDLE_FILES = 10_000
+MAX_CHECKSUM_FILE_BYTES = 2_000_000
 EXPORT_COLUMNS = [
     "record_type",
     "record_id",
@@ -73,7 +76,7 @@ def _aware_datetime(value: str, description: str) -> datetime:
 
 
 def _bundle_file(root: Path, relative: str) -> Path:
-    if not isinstance(relative, str) or not relative or "\\" in relative:
+    if not isinstance(relative, str) or not relative or "\\" in relative or "\0" in relative:
         raise BundleError(f"Invalid bundle-relative path: {relative!r}")
     candidate_path = PurePosixPath(relative)
     windows_path = PureWindowsPath(relative)
@@ -86,7 +89,10 @@ def _bundle_file(root: Path, relative: str) -> Path:
     ):
         raise BundleError(f"Unsafe bundle-relative path: {relative!r}")
     target = root.joinpath(*candidate_path.parts)
-    resolved = target.resolve(strict=True)
+    try:
+        resolved = target.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BundleError(f"Could not safely resolve bundle path: {relative}") from exc
     if not resolved.is_relative_to(root):
         raise BundleError(f"Bundle path escapes the run directory: {relative}")
     cursor = target
@@ -129,6 +135,8 @@ def _validate_schema(manifest: dict[str, Any]) -> None:
 
 def _verify_checksum_file(root: Path) -> set[str]:
     checksum_path = _bundle_file(root, "checksums.sha256")
+    if checksum_path.stat().st_size > MAX_CHECKSUM_FILE_BYTES:
+        raise BundleError("checksums.sha256 exceeds the 2 MB safety limit.")
     expected: dict[str, str] = {}
     for line_number, line in enumerate(checksum_path.read_text(encoding="utf-8").splitlines(), 1):
         if not line:
@@ -149,6 +157,8 @@ def _verify_checksum_file(root: Path) -> set[str]:
         for path in root.rglob("*")
         if path.is_file() and path.name != "checksums.sha256"
     }
+    if len(actual_files) > MAX_BUNDLE_FILES:
+        raise BundleError("Bundle exceeds the 10,000-file safety limit.")
     if set(expected) != actual_files:
         missing = sorted(actual_files - set(expected))
         extra = sorted(set(expected) - actual_files)
@@ -179,7 +189,14 @@ def _verify_research_export(
                 raise BundleError("Source export manifest exceeds the 1 MB safety limit.")
             csv_bytes = archive.read("data.csv")
             export_manifest = json.loads(archive.read("manifest.json"))
-    except (OSError, RuntimeError, zipfile.BadZipFile, KeyError, json.JSONDecodeError) as exc:
+    except (
+        OSError,
+        RuntimeError,
+        zlib.error,
+        zipfile.BadZipFile,
+        KeyError,
+        json.JSONDecodeError,
+    ) as exc:
         raise BundleError(f"Could not read the source research export: {exc}") from exc
     if not isinstance(export_manifest, dict):
         raise BundleError("Source export manifest root must be an object.")
@@ -467,7 +484,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         validate_bundle(args.bundle_dir, args.source_archive)
-    except (BundleError, OSError) as exc:
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         print(f"Bundle validation failed: {exc}", file=sys.stderr)
         return 2
     print(
