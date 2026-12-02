@@ -204,6 +204,14 @@ BmeReading pendingBme{};
 bool samplePending = false;
 const char* mqQuality(const MqReading& reading);
 
+// Declare functions using BmeReading explicitly. Arduino's sketch preprocessor
+// otherwise emits these prototypes before the custom struct is declared.
+String makeApiTelemetry(uint32_t apiSequence, uint32_t sourceSequence, uint32_t uptimeMs,
+                        const MqReading& mq135, const MqReading& mq3, const BmeReading& bmeRead);
+bool enqueueNetworkTelemetry(uint32_t sourceSequence, uint32_t uptimeMs,
+                             const MqReading& mq135, const MqReading& mq3,
+                             const BmeReading& bmeRead);
+
 const char* mqApiQuality(const MqReading& reading) {
   return strcmp(mqQuality(reading), "valid") == 0 ? "uncalibrated" : "invalid";
 }
@@ -463,7 +471,7 @@ int postQueuedRecord(const String& record) {
   http.addHeader("X-Device-Key", IOTSENSE_DEVICE_KEY);
   http.addHeader("Accept", "application/json");
   http.addHeader("Content-Type", "application/json");
-  const int code = http.POST(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
+  const int code = http.POST(payload);
   http.end();
   return code;
 }
@@ -740,3 +748,4 @@ void loop() {
     beginSample();
   }
 }
+
