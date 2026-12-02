@@ -19,6 +19,7 @@
 - Backend CI's focused Ruff check (`ruff check --select F app tests`) passed; the Phase 10 gateway fault-matrix Ruff check passed.
 - GitHub Actions run **#27** for commit `49a0b268c239cac6d2e89141d2acb9894f45d640` completed successfully across frontend, backend, gateway, and firmware-build jobs. This verified frontend tests/build/`npm audit`, backend tests/lint/migrations/`pip-audit`, gateway tests/`pip-audit` and firmware contracts, plus ESP32 Dev Module compilation with the workflow-pinned core and libraries.
 - The run exposed and this increment fixed two firmware compilation errors: explicit prototypes for functions using `BmeReading` prevent Arduino preprocessor declarations from preceding its type definition; HTTP telemetry now uses the ESP32 core's `HTTPClient::POST(String)` overload. React Router and React Router DOM were updated from 7.18.4 to 7.18.7, clearing the high-severity npm audit findings.
+- CI actions (`checkout`, `setup-node`, `setup-python`, and `setup-arduino-cli`) are pinned to the exact immutable commit SHAs resolved by passing run #27. The workflow change is recorded in the next CI run before this pinning item is considered verified.
 
 ## Acceptance boundaries
 
@@ -32,5 +33,5 @@
 
 ## Phase 11 status
 
-Phase 11 remains **partial**. GitHub CI now passes, but deployment, restore, monitoring, immutable action pinning, and physical workflow checks still need evidence before acceptance.
+Phase 11 remains **partial**. GitHub CI passes before the immutable action pin update; the pin update must pass CI, and deployment, restore, monitoring, and physical workflow checks still need evidence before acceptance.
 
