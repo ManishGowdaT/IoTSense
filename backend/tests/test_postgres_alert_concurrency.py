@@ -112,18 +112,21 @@ def test_postgres_serializes_concurrent_alert_openings() -> None:
                 ]
             )
             db.flush()
+            db.add(
+                TelemetryEvent(
+                    id=event_id,
+                    device_id=device_id,
+                    sequence=0,
+                    observed_at=observed,
+                    firmware_version="ci",
+                    source_mode="live_hardware",
+                    payload_hash=uuid4().hex,
+                    validation_result="accepted",
+                )
+            )
+            db.flush()
             db.add_all(
                 [
-                    TelemetryEvent(
-                        id=event_id,
-                        device_id=device_id,
-                        sequence=0,
-                        observed_at=observed,
-                        firmware_version="ci",
-                        source_mode="live_hardware",
-                        payload_hash=uuid4().hex,
-                        validation_result="accepted",
-                    ),
                     SensorReading(
                         id=reading_id,
                         telemetry_event_id=event_id,
