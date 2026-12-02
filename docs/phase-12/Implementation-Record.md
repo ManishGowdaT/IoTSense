@@ -9,6 +9,7 @@
 - Added `Field-Evaluation-Protocol-DRAFT.md` as a review aid. It defines provenance and leakage controls, reporting denominators, reproducibility artifacts, and decisions the research owner must approve before protocol freeze.
 - Added `Evaluation-Intake-Worksheet.md` to capture those decisions consistently, including the M1–M4 register, independent label process, held-out split, metrics, data provenance, and release checklist. It contains no default research parameters or results.
 - Added a draft reproducible bundle format and a machine-readable pending manifest template. It specifies artifact integrity and data-privacy handling without representing a run or inventing hashes/counts.
+- Added a Draft 2020-12 JSON Schema that requires approval/provenance, defined M1–M4 versions, independent-label and pre-access split declarations, analysis identifiers, denominators, and artifact hashes for any completed-run manifest. The blank template intentionally fails the completed-run contract until real approved values exist.
 - Updated the phase crosswalk and active roadmap to identify Phase 12 as started for preparation, while clearly retaining the acceptance gate as pending.
 
 ## Evidence and blockers

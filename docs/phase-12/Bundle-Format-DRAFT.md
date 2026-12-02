@@ -2,7 +2,7 @@
 
 **Status:** Draft packaging convention; not an approved protocol or completed evaluation.
 
-When the protocol, model register, dependencies, and real held-out dataset are approved, create one immutable run directory outside source control unless the data owner explicitly approves publication. Start from [`templates/evaluation-manifest.template.json`](templates/evaluation-manifest.template.json) and replace `null`/empty fields only with verified values. Never leave the status as `not_started` for a completed run, and never change source digests to make a package validate.
+When the protocol, model register, dependencies, and real held-out dataset are approved, create one immutable run directory outside source control unless the data owner explicitly approves publication. Start from [`templates/evaluation-manifest.template.json`](templates/evaluation-manifest.template.json) and replace `null`/empty fields only with verified values. A completed-run manifest must conform to [`templates/evaluation-manifest.schema.json`](templates/evaluation-manifest.schema.json), including `evaluation_status=completed`; the blank template is intentionally incomplete and does not conform. Never change source digests to make a package validate.
 
 ## Required run contents
 
@@ -23,4 +23,4 @@ Keep raw exports, identity mappings, images and sensitive evidence in access-con
 - Recompute artifact checksums and independently reproduce headline counts/metrics.
 - Have the research owner approve the report and release scope.
 
-This format does not define model behavior, endpoints, metrics, split rules, sample sizes, or approval authority. Those must be resolved in the approved protocol and intake worksheet first.
+The schema checks structure and required provenance fields only; it cannot prove that hashes match files, that labels are truly independent, that blinding occurred, or that the analysis is valid. Those checks require the documented integrity/review process. This format does not define model behavior, endpoints, metrics, split rules, sample sizes, or approval authority. Those must be resolved in the approved protocol and intake worksheet first.

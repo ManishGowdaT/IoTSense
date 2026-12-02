@@ -1,5 +1,5 @@
 {
-  "format": "iotsense-field-evaluation-manifest-draft-v1",
+  "format": "iotsense-field-evaluation-manifest-v1",
   "evaluation_status": "not_started",
   "protocol": {
     "id": null,

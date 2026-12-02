@@ -56,3 +56,5 @@ The Phase 12 intake worksheet now captures the approvals, fixed model definition
 
 A draft bundle format and machine-readable pending manifest template now define the eventual integrity-checked handover artifact structure. They contain no measured data or results and do not resolve the protocol decisions. See `docs/phase-12/Bundle-Format-DRAFT.md`.
 
+A completed-run JSON Schema now specifies required manifest structure and evidence fields; it cannot verify the truth of declared approvals or hashes by itself. The current blank template intentionally does not satisfy the completed-run schema. Phase 12 remains pending because protocol and data prerequisites are unmet.
+
