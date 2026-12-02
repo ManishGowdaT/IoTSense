@@ -24,7 +24,7 @@
 
 ## Verification
 
-- JSON syntax parsing passed for both schemas and the manifest template; Python syntax compilation and focused Ruff checks passed for the validator. The schemas' Draft 2020-12 meta-validation could not run because `jsonschema` is not installed in the current virtual environment; it is declared in the backend `dev` extra. No dependency installation was attempted. No evaluation bundle was validated because no approved protocol or eligible real dataset is available.
+- Both Draft 2020-12 schemas passed meta-validation after installing the already-declared `jsonschema` package into the ignored backend virtual environment; the blank manifest correctly failed completed-run validation with 49 incomplete-field errors. The reusable `--check-contract` command was added. Python syntax compilation, JSON parsing, and focused Ruff checks passed. No evaluation bundle was validated because no approved protocol or eligible real dataset is available.
 - No database or live API was changed. No metric was calculated and no test fixture was presented as field data.
 
 ## Acceptance status

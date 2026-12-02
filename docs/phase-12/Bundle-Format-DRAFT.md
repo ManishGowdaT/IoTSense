@@ -20,6 +20,7 @@ Run the validator from `backend/` after installing its development dependencies:
 
 ```powershell
 python -m pip install -e ".[dev]"
+python -m scripts.validate_evaluation_bundle --check-contract
 python -m scripts.validate_evaluation_bundle "C:\path\to\evaluation-run" --source-archive "C:\restricted\source-export.zip"
 ```
 

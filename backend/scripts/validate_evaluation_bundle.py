@@ -138,6 +138,48 @@ def _validate_schema(manifest: dict[str, Any]) -> None:
         raise BundleError(f"Manifest does not satisfy the completed-run schema: {details}")
 
 
+def _check_contract_files() -> None:
+    try:
+        from jsonschema import Draft202012Validator, FormatChecker
+
+        manifest_schema = json.loads(
+            SCHEMA_PATH.read_text(encoding="utf-8"),
+            parse_constant=_reject_json_constant,
+        )
+        metrics_schema = json.loads(
+            METRICS_SCHEMA_PATH.read_text(encoding="utf-8"),
+            parse_constant=_reject_json_constant,
+        )
+        template_path = REPO_ROOT / "docs/phase-12/templates/evaluation-manifest.template.json"
+        template = json.loads(
+            template_path.read_text(encoding="utf-8"),
+            parse_constant=_reject_json_constant,
+        )
+        Draft202012Validator.check_schema(manifest_schema)
+        Draft202012Validator.check_schema(metrics_schema)
+    except ImportError as exc:
+        raise BundleError(
+            "Install the backend development dependencies first: "
+            'python -m pip install -e ".[dev]" (run from backend/).'
+        ) from exc
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        raise BundleError(f"Could not load the Phase 12 contract files: {exc}") from exc
+    except Exception as exc:
+        raise BundleError(f"Phase 12 JSON Schema is invalid: {exc}") from exc
+
+    errors = list(
+        Draft202012Validator(
+            manifest_schema, format_checker=FormatChecker()
+        ).iter_errors(template)
+    )
+    if not errors:
+        raise BundleError("The blank manifest template unexpectedly validates as a completed run.")
+    print(
+        "Phase 12 schemas are valid; the blank manifest is correctly rejected "
+        f"({len(errors)} incomplete-field errors)."
+    )
+
+
 def _verify_checksum_file(root: Path) -> set[str]:
     checksum_path = _bundle_file(root, "checksums.sha256")
     if checksum_path.stat().st_size > MAX_CHECKSUM_FILE_BYTES:
@@ -535,16 +577,32 @@ def main() -> int:
         description="Check Phase 12 evaluation bundle schema, hashes, and source tags."
     )
     parser.add_argument(
-        "bundle_dir", type=Path, help="Completed immutable evaluation bundle directory"
+        "bundle_dir",
+        type=Path,
+        nargs="?",
+        help="Completed immutable evaluation bundle directory",
     )
     parser.add_argument(
         "--source-archive",
-        required=True,
         type=Path,
         help="Access-controlled research ZIP export",
     )
+    parser.add_argument(
+        "--check-contract",
+        action="store_true",
+        help="Validate the Phase 12 schemas and confirm the blank manifest is rejected",
+    )
     args = parser.parse_args()
     try:
+        if args.check_contract:
+            if args.bundle_dir is not None or args.source_archive is not None:
+                parser.error("--check-contract cannot be combined with bundle paths.")
+            _check_contract_files()
+            return 0
+        if args.bundle_dir is None or args.source_archive is None:
+            parser.error(
+                "bundle_dir and --source-archive are required unless using --check-contract."
+            )
         validate_bundle(args.bundle_dir, args.source_archive)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         print(f"Bundle validation failed: {exc}", file=sys.stderr)
