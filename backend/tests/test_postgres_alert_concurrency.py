@@ -58,22 +58,29 @@ def test_postgres_serializes_concurrent_alert_openings() -> None:
         event_id, reading_id = uuid4(), uuid4()
 
         with Session(schema_engine) as db:
+            db.add(Organization(id=org_id, name="Concurrency test", status="active"))
+            db.flush()
+            db.add(
+                Facility(
+                    id=facility_id,
+                    organization_id=org_id,
+                    name="Concurrency facility",
+                    status="active",
+                )
+            )
+            db.flush()
+            db.add(
+                Washroom(
+                    id=room_id,
+                    facility_id=facility_id,
+                    name="Concurrency room",
+                    status="active",
+                    capability_state="unverified",
+                )
+            )
+            db.flush()
             db.add_all(
                 [
-                    Organization(id=org_id, name="Concurrency test", status="active"),
-                    Facility(
-                        id=facility_id,
-                        organization_id=org_id,
-                        name="Concurrency facility",
-                        status="active",
-                    ),
-                    Washroom(
-                        id=room_id,
-                        facility_id=facility_id,
-                        name="Concurrency room",
-                        status="active",
-                        capability_state="unverified",
-                    ),
                     Device(
                         id=device_id,
                         washroom_id=room_id,
@@ -102,6 +109,11 @@ def test_postgres_serializes_concurrent_alert_openings() -> None:
                             },
                         },
                     ),
+                ]
+            )
+            db.flush()
+            db.add_all(
+                [
                     TelemetryEvent(
                         id=event_id,
                         device_id=device_id,
