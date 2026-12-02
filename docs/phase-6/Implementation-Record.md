@@ -1,6 +1,6 @@
 # Phase 6 Implementation Record — Alert State Machine
 
-**Status:** Code implemented. CI has verified migrations through 0007 on disposable PostgreSQL. Phase 6 acceptance remains pending PostgreSQL concurrency verification and approved live calibration evidence.
+**Status:** Code implemented. CI has verified migrations through 0007 and concurrent incident-opening serialization on disposable PostgreSQL. Phase 6 acceptance remains pending approved live calibration and physical threshold/recovery evidence.
 
 **Date:** 1 December 2026
 
@@ -33,7 +33,8 @@
 - Ruff passed on new state-machine/model/migration/tests and app lifecycle files. The touched legacy telemetry route/tests passed with the repository's existing FastAPI `B008` and `E501` exceptions applied.
 - PostgreSQL Alembic offline SQL generation reaches revision `0005_washroom_alert_state` and includes the new table and uniqueness constraint.
 - GitHub Actions backend CI has since run migrations through `0007` on its disposable PostgreSQL service, checked ORM/schema parity, downgraded to `0003`, upgraded to head, and checked parity again. This verifies migration `0005` executes in the CI PostgreSQL environment; it does not verify lock contention or the user's retained database.
-- PostgreSQL lock contention was not exercised in this local SQLite test run. The code uses PostgreSQL `INSERT ... ON CONFLICT DO NOTHING`, per-washroom `SELECT ... FOR UPDATE`, and the database uniqueness constraints; the PostgreSQL multi-process concurrency acceptance check remains outstanding.
+- The opt-in `test_postgres_alert_concurrency.py` integration check runs only against CI's explicitly named disposable local PostgreSQL database and a unique temporary schema. Two concurrent sessions evaluating the same persisted deterioration produce exactly one incident and one `created` event; both return the same incident ID. GitHub Actions passed this test as part of **94 backend tests** on 2 December 2026. The test drops only its generated schema.
+- The local SQLite suite still does not exercise row locks. The dedicated disposable-PostgreSQL integration check now verifies concurrent alert-opening serialization. The user's database and multi-process stale-worker deployment were not used or changed.
 - Migration 0005 was not applied to the user's database. Do not infer its state from CI; query Alembic current before any local upgrade.
 - No approved real calibration or physical threshold/recovery behavior was verified. No physical or research result is claimed.
 
@@ -41,5 +42,5 @@
 
 To enable the feature in the local project, from PowerShell run `cd "C:\Users\Manish gowda\Downloads\IoTSense\backend"` followed by `..\.venv\Scripts\python.exe -m alembic upgrade head`. This is an additive migration; do not reset the database.
 
-For acceptance, apply migration 0005 to a disposable PostgreSQL database and verify schema parity; run parallel telemetry transactions targeting one washroom and confirm exactly one state row/incident per episode; exercise 120-second persistent deterioration, recovery and device silence against approved live sensor evidence; verify alert, unavailable, recovered events and notification behavior across API restart. Phase 6 must remain unaccepted until those checks pass.
+CI has verified migration 0005 and concurrent alert opening on disposable PostgreSQL. To complete Phase 6 acceptance, exercise 120-second deterioration, recovery and device silence against approved live sensor evidence; verify alert, unavailable, recovered events and notifications across API restart. Phase 6 remains unaccepted until calibration and live behavior are approved and verified.
 
