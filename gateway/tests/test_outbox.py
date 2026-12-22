@@ -51,6 +51,17 @@ class OutboxTests(unittest.TestCase):
         self.box.acknowledge(1)
         self.assertEqual(self.box.enqueue(event(1), firmware_version="0.2"), (0, False))
 
+    def test_unacknowledged_delivery_survives_gateway_restart(self):
+        self.box.enqueue(event(7), firmware_version="0.2")
+        self.box.mark_attempt(0)
+        restarted = TelemetryOutbox(self.path)
+        pending = restarted.pending()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["sequence"], 0)
+        self.assertEqual(pending[0]["attempts"], 1)
+        restarted.acknowledge(0)
+        self.assertEqual(restarted.pending(), [])
+
     def test_api_sequence_baseline_is_used_only_for_an_uninitialized_spool(self):
         box = TelemetryOutbox(Path(self.temp.name) / "fresh.sqlite3")
         box.initialize_sequence(50)

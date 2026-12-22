@@ -1,8 +1,12 @@
 import json
 import os
+import sys
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import URLError
 
 from gateway import run
 from gateway.outbox import TelemetryOutbox
@@ -85,6 +89,90 @@ class GatewayRunnerTests(unittest.TestCase):
         self.assertEqual(json.loads(opener.request.data), payload)
         self.assertEqual(opener.timeout, 5)
         build.assert_called_once_with(run.NoRedirect)
+
+    def test_serial_reader_reopens_port_after_disconnect_without_stopping_sender(self):
+        box = TelemetryOutbox(Path(self.temp_dir.name) / "reconnect.sqlite3")
+        box.initialize_sequence(0)
+        errors = []
+        attempts = []
+
+        class ImmediateRetryEvent(threading.Event):
+            def wait(self, timeout=None):
+                return False
+
+        stop = ImmediateRetryEvent()
+        record = {
+            "type": "telemetry", "schema_version": 1, "device_id": "ESP32-WASH-001",
+            "boot_id": "AA01", "sequence": 0, "uptime_ms": 0,
+            "mq135_raw": 321, "mq3_raw": 322,
+            "mq135_relative_index": 321 / 4095 * 100, "mq3_relative_index": 322 / 4095 * 100,
+            "mq135_pin_voltage_v": 321 / 4095 * 3.3, "mq3_pin_voltage_v": 322 / 4095 * 3.3,
+            "bme680_simulated": False, "bme680_valid": False,
+            "bme680_gas_valid": False, "bme680_heater_stable": False,
+        }
+
+        class Port:
+            def __init__(self, fail_read=False): self.fail_read = fail_read
+            def __enter__(self): return self
+            def __exit__(self, *_args): return None
+            def read_until(self, *_args):
+                if self.fail_read:
+                    raise SerialException("device unplugged while reading")
+                stop.set()
+                return (json.dumps(record) + "\n").encode()
+
+        def open_port(*_args, **_kwargs):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise SerialException("device unplugged")
+            if len(attempts) == 2:
+                return Port(fail_read=True)
+            return Port()
+
+        class SerialException(Exception):
+            pass
+
+        with patch.dict(sys.modules, {"serial": SimpleNamespace(Serial=open_port, SerialException=SerialException)}):
+            run._serial_reader("COM13", "1.2.0", box, stop, errors)
+
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(errors, [])
+        self.assertTrue(stop.is_set())
+        self.assertEqual([item["sequence"] for item in box.pending()], [0])
+
+    def test_sender_retries_transient_http_failure_and_acknowledges_only_success(self):
+        box = TelemetryOutbox(Path(self.temp_dir.name) / "retry.sqlite3")
+        box.initialize_sequence(0)
+        record = {
+            "type": "telemetry", "schema_version": 1, "device_id": "ESP32-WASH-001",
+            "boot_id": "AA01", "sequence": 0, "uptime_ms": 0,
+            "mq135_raw": 321, "mq3_raw": 322,
+            "mq135_relative_index": 321 / 4095 * 100, "mq3_relative_index": 322 / 4095 * 100,
+            "mq135_pin_voltage_v": 321 / 4095 * 3.3, "mq3_pin_voltage_v": 322 / 4095 * 3.3,
+            "bme680_simulated": False, "bme680_valid": False,
+            "bme680_gas_valid": False, "bme680_heater_stable": False,
+        }
+        box.enqueue(record, firmware_version="1.2.0")
+        errors = []
+        calls = []
+
+        def request(*_args, **kwargs):
+            calls.append(kwargs["payload"]["sequence"])
+            if len(calls) == 1:
+                raise URLError("API temporarily unavailable")
+            stop.set()
+            return {"sequence": 0}
+
+        class ImmediateRetryEvent(threading.Event):
+            def wait(self, timeout=None):
+                return False
+
+        stop = ImmediateRetryEvent()
+        with patch.object(run, "_request_json", side_effect=request):
+            run._sender("http://127.0.0.1:8000", "x" * 48, box, stop, errors)
+        self.assertEqual(calls, [0, 0])
+        self.assertEqual(box.pending(), [])
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

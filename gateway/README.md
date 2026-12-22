@@ -22,7 +22,7 @@ Close Arduino Serial Monitor/Plotter and disconnect the website's Web Serial ses
 
 The default spool is `%USERPROFILE%\\.iotsense\\gateway.sqlite3`. Override it with `IOTSENSE_OUTBOX_PATH`. The folder should be private to the user account. The serial reader ignores human diagnostic text and accepts only the firmware's JSON telemetry lines.
 
-The gateway uses HTTP only for a loopback API. Remote API URLs must use HTTPS. HTTP redirects are refused so the device key is not forwarded to a different host. Failed API requests remain queued and retry with capped exponential backoff. Do not delete the outbox while it contains pending readings. If the API rejects a reading as too old after a long outage, the item stays queued and requires operator review.
+The gateway uses HTTP only for a loopback API. Remote API URLs must use HTTPS. HTTP redirects are refused so the device key is not forwarded to a different host. Failed API requests remain queued and retry with capped exponential backoff. If the configured COM port is disconnected or unavailable, the gateway retries opening/reading it with interruptible backoff while API delivery continues for readings already queued. Do not delete the outbox while it contains pending readings. If the API rejects a reading as too old after a long outage, the item stays queued and requires operator review.
 
 ## Local contract checks
 

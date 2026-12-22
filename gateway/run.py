@@ -19,6 +19,8 @@ from .telemetry import DEVICE_ID, TelemetryMappingError
 
 LOG = logging.getLogger("iotsense.gateway")
 MAX_SERIAL_LINE = 16_384
+SERIAL_RETRY_INITIAL_SECONDS = 1.0
+SERIAL_RETRY_MAX_SECONDS = 30.0
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -99,45 +101,51 @@ def _serial_reader(
         stop.set()
         return
 
-    try:
-        with serial.Serial(port_name, 115200, timeout=1, write_timeout=1) as port:
-            LOG.info("USB serial open on %s at 115200 baud; waiting for %s", port_name, DEVICE_ID)
-            while not stop.is_set():
-                raw = port.read_until(b"\n", MAX_SERIAL_LINE + 1)
-                while raw and not raw.endswith(b"\n") and len(raw) <= MAX_SERIAL_LINE and not stop.is_set():
-                    raw += port.read_until(b"\n", MAX_SERIAL_LINE + 1 - len(raw))
-                if not raw:
-                    continue
-                if len(raw) > MAX_SERIAL_LINE:
-                    LOG.warning("Discarded oversized USB serial line")
-                    while not raw.endswith(b"\n") and not stop.is_set():
-                        raw = port.readline(MAX_SERIAL_LINE + 1)
-                        if not raw:
-                            continue
-                    continue
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line.startswith("{"):
-                    continue  # Human-readable diagnostics are not telemetry events.
-                try:
-                    event = json.loads(line)
-                    if not isinstance(event, dict):
-                        raise TelemetryMappingError("serial JSON value is not an object")
-                    if event.get("type") == "startup_error":
-                        LOG.warning("ESP32 startup diagnostic: %r", str(event.get("code"))[:100])
+    retry_seconds = SERIAL_RETRY_INITIAL_SECONDS
+    while not stop.is_set():
+        try:
+            with serial.Serial(port_name, 115200, timeout=1, write_timeout=1) as port:
+                LOG.info("USB serial open on %s at 115200 baud; waiting for %s", port_name, DEVICE_ID)
+                while not stop.is_set():
+                    raw = port.read_until(b"\n", MAX_SERIAL_LINE + 1)
+                    while raw and not raw.endswith(b"\n") and len(raw) <= MAX_SERIAL_LINE and not stop.is_set():
+                        raw += port.read_until(b"\n", MAX_SERIAL_LINE + 1 - len(raw))
+                    if not raw:
                         continue
-                    sequence, inserted = outbox.enqueue(event, firmware_version=firmware_version)
-                    if inserted:
-                        LOG.info("Queued ESP32 reading as backend sequence %d", sequence)
-                except (json.JSONDecodeError, TelemetryMappingError, OutboxError, ValueError) as exc:
-                    LOG.warning("Rejected USB telemetry record: %s", exc)
-    except serial.SerialException as exc:
-        LOG.error("Could not read serial port %s: %s", port_name, exc)
-        errors.append(f"serial port failed: {exc}")
-        stop.set()
-    except Exception as exc:
-        LOG.exception("USB serial reader stopped unexpectedly")
-        errors.append(f"serial reader failed: {exc}")
-        stop.set()
+                    retry_seconds = SERIAL_RETRY_INITIAL_SECONDS
+                    if len(raw) > MAX_SERIAL_LINE:
+                        LOG.warning("Discarded oversized USB serial line")
+                        while not raw.endswith(b"\n") and not stop.is_set():
+                            raw = port.readline(MAX_SERIAL_LINE + 1)
+                            if not raw:
+                                continue
+                        continue
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("{"):
+                        continue  # Human-readable diagnostics are not telemetry events.
+                    try:
+                        event = json.loads(line)
+                        if not isinstance(event, dict):
+                            raise TelemetryMappingError("serial JSON value is not an object")
+                        if event.get("type") == "startup_error":
+                            LOG.warning("ESP32 startup diagnostic: %r", str(event.get("code"))[:100])
+                            continue
+                        sequence, inserted = outbox.enqueue(event, firmware_version=firmware_version)
+                        if inserted:
+                            LOG.info("Queued ESP32 reading as backend sequence %d", sequence)
+                    except (json.JSONDecodeError, TelemetryMappingError, OutboxError, ValueError) as exc:
+                        LOG.warning("Rejected USB telemetry record: %s", exc)
+        except serial.SerialException as exc:
+            if stop.is_set():
+                break
+            LOG.warning("USB serial %s unavailable (%s); retrying in %.0fs", port_name, exc, retry_seconds)
+            stop.wait(retry_seconds)
+            retry_seconds = min(retry_seconds * 2, SERIAL_RETRY_MAX_SECONDS)
+        except Exception as exc:
+            LOG.exception("USB serial reader stopped unexpectedly")
+            errors.append(f"serial reader failed: {exc}")
+            stop.set()
+            return
 
 
 def _sender(api_base: str, key: str, outbox: TelemetryOutbox, stop: threading.Event, errors: list[str]) -> None:
