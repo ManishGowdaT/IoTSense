@@ -95,3 +95,18 @@ test('washroom and sensor detail views are room-scoped and use persisted previou
   assert.match(workspace, /quality\.replaceAll/);
   assert.match(workspace, /Raw sample remains/);
 });
+
+test('history UI plots persisted MQ relative indices and preserves unavailable gaps', async () => {
+  const workspace = await read('../src/features/live/PersistedWorkspace.tsx');
+  const styles = await read('../src/styles.css');
+  assert.match(workspace, /row\.metric === 'relative_index'/);
+  assert.match(workspace, /at - previousAt > 120_000/);
+  assert.match(workspace, /Missing or invalid intervals are not connected/);
+  assert.match(workspace, /History time range/);
+  assert.match(workspace, /History source/);
+  assert.match(workspace, /historyLoaded && historyMore/);
+  assert.match(workspace, /approved hygiene-score history series is not present/);
+  assert.match(workspace, /Observed \(\{localTimezone\}\)/);
+  assert.match(styles, /\.api-history-trend/);
+  assert.doesNotMatch(workspace, /hygieneScoreTrend\s*=|mockScoreHistory/);
+});
