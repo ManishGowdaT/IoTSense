@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -421,6 +422,62 @@ class ResearchInspection(Base):
     )
 
 
+class FacilityEnvironmentObservation(Base):
+    """Append-only modeled outdoor context, separate from physical sensor readings."""
+
+    __tablename__ = "facility_environment_observations"
+    __table_args__ = (
+        UniqueConstraint(
+            "facility_id",
+            "provider",
+            "metric",
+            "observed_at",
+            name="uq_facility_environment_provider_metric_time",
+        ),
+        Index("ix_facility_environment_facility_observed", "facility_id", "observed_at"),
+        Index("ix_facility_environment_provider_observed", "provider", "observed_at"),
+        CheckConstraint(
+            "provider IN ('open_meteo_weather', 'open_meteo_air_quality')",
+            name="provider",
+        ),
+        CheckConstraint(
+            "scope = 'modeled_outdoor_facility_context'",
+            name="scope",
+        ),
+        CheckConstraint(
+            "quality IN ('valid', 'missing', 'invalid', 'stale')",
+            name="quality",
+        ),
+        CheckConstraint(
+            "(quality IN ('valid', 'stale') AND value IS NOT NULL) OR "
+            "(quality IN ('missing', 'invalid') AND value IS NULL)",
+            name="quality_value",
+        ),
+        CheckConstraint("provider_interval_seconds > 0", name="interval"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    facility_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("facilities.id", ondelete="RESTRICT"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    metric: Mapped[str] = mapped_column(String(64), nullable=False)
+    value: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    unit: Mapped[str] = mapped_column(String(32), nullable=False)
+    quality: Mapped[str] = mapped_column(String(24), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    provider_interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    requested_latitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
+    requested_longitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
+    provider_grid_latitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
+    provider_grid_longitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class DeviceEvent(Base):
     __tablename__ = "device_events"
     __table_args__ = (Index("ix_device_events_device_occurred", "device_id", "occurred_at"),)
@@ -469,9 +526,7 @@ class NotificationPreference(TimestampMixin, Base):
     organization_id: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False
     )
-    user_id: Mapped[UUID | None] = mapped_column(
-        Uuid, ForeignKey("users.id", ondelete="RESTRICT")
-    )
+    user_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"))
     channels: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     event_preferences: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     quiet_hours: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)

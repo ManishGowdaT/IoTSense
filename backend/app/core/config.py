@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -34,6 +35,7 @@ class Settings(BaseSettings):
     telemetry_max_past_age_seconds: int = 86400
     telemetry_max_payload_bytes: int = 65536
     external_weather_enabled: bool = False
+    external_environment_facility_id: UUID | None = None
     facility_latitude: float = Field(default=12.9716, ge=-90, le=90)
     facility_longitude: float = Field(default=77.5946, ge=-180, le=180)
     weather_refresh_seconds: int = Field(default=300, ge=60, le=86_400)

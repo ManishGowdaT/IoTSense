@@ -2,7 +2,8 @@ import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -27,6 +28,7 @@ from app.core.logging import configure_logging
 from app.db.session import SessionLocal
 from app.services.alert_state_machine import mark_stale_alert_states
 from app.services.environment_context import ExternalEnvironmentAcquirer
+from app.services.environment_persistence import persist_for_configured_facility
 
 configure_logging()
 settings = get_settings()
@@ -37,6 +39,18 @@ def _sweep_alert_states() -> None:
     db = SessionLocal()
     try:
         mark_stale_alert_states(db)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def _persist_external_environment(snapshot: dict[str, Any], facility_id: UUID) -> None:
+    db = SessionLocal()
+    try:
+        persist_for_configured_facility(db, facility_id=facility_id, snapshot=snapshot)
+        db.commit()
     except Exception:
         db.rollback()
         raise
@@ -55,7 +69,15 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(30)
 
     alert_task = asyncio.create_task(alert_sweeper(), name="iotsense-alert-state-sweeper")
-    environment = ExternalEnvironmentAcquirer(settings)
+    snapshot_sink = None
+    facility_id = settings.external_environment_facility_id
+    if facility_id is not None:
+
+        def persist_snapshot_sink(snapshot: dict[str, Any]) -> None:
+            _persist_external_environment(snapshot, facility_id)
+
+        snapshot_sink = persist_snapshot_sink
+    environment = ExternalEnvironmentAcquirer(settings, snapshot_sink=snapshot_sink)
     app.state.environment_context = environment
     environment_task = None
     if settings.external_weather_enabled:

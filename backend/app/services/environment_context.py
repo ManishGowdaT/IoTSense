@@ -42,6 +42,7 @@ class ExternalEnvironmentAcquirer:
         *,
         weather_fetcher: Callable[[], WeatherObservation] | None = None,
         air_quality_fetcher: Callable[[], AirQualityObservation] | None = None,
+        snapshot_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.settings = settings
         self.weather_fetcher = weather_fetcher or (
@@ -58,9 +59,12 @@ class ExternalEnvironmentAcquirer:
                 timeout_seconds=settings.weather_request_timeout_seconds,
             )
         )
+        self.snapshot_sink = snapshot_sink
         self._lock = RLock()
         self._weather = _ProviderCache()
         self._air_quality = _ProviderCache()
+        self._persistence_status = "disabled" if snapshot_sink is None else "ready"
+        self._last_persisted_at: datetime | None = None
 
     def _refresh(self, provider: str) -> None:
         if provider == "weather":
@@ -103,6 +107,20 @@ class ExternalEnvironmentAcquirer:
                 self._weather = updated
             else:
                 self._air_quality = updated
+        if self.snapshot_sink is not None:
+            try:
+                self.snapshot_sink(self.snapshot())
+            except Exception as exc:
+                logger.warning(
+                    "environment_context_persistence_failed",
+                    extra={"error_type": type(exc).__name__},
+                )
+                with self._lock:
+                    self._persistence_status = "error"
+            else:
+                with self._lock:
+                    self._persistence_status = "success"
+                    self._last_persisted_at = _now_utc()
 
     def refresh_weather(self) -> None:
         self._refresh("weather")
@@ -149,6 +167,8 @@ class ExternalEnvironmentAcquirer:
         with self._lock:
             weather = self._weather
             air_quality = self._air_quality
+            persistence_status = self._persistence_status
+            last_persisted_at = self._last_persisted_at
         return {
             "contract_version": "environment-context-v1",
             "generated_at": generated_at,
@@ -162,6 +182,10 @@ class ExternalEnvironmentAcquirer:
                 refresh_seconds=self.settings.air_quality_refresh_seconds,
                 now=generated_at,
             ),
+            "persistence": {
+                "status": persistence_status,
+                "last_persisted_at": last_persisted_at,
+            },
         }
 
     async def _poll_provider(self, provider: Literal["weather", "air_quality"]) -> None:

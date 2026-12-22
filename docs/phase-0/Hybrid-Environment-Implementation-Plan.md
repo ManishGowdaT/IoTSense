@@ -90,3 +90,7 @@ The independent Open-Meteo Air Quality API client and focused tests are implemen
 ## Phase 4 outcome
 
 Added `environment-context-v1` in-memory states and independent app-lifespan poll loops, opt-in behind `EXTERNAL_WEATHER_ENABLED`. Weather and air quality retain separate timestamps, scopes, statuses and cached successful values. Provider errors do not block the other source or API event loop. Six focused tests and changed-file Ruff checks passed. The backend suite passed (124 passed, 2 skipped, 19 subtests). No public route, database persistence, frontend integration or scoring change is included. See [Phase 4 record](../phase-4/Environment-Context-Contract-Record.md).
+
+## Phase 5 outcome
+
+Added migration `0008_facility_environment_observations`, a separate facility-context model, and idempotent tenant-scoped persistence. Automatic persistence requires an explicit facility UUID and external context opt-in. Sixteen focused tests and changed-file Ruff checks passed. The backend suite passed (134 passed, 2 skipped, 19 subtests). The PostgreSQL upsert compiles and Alembic generated SQL through head, but live PostgreSQL upgrade/rollback validation remains pending because Docker Desktop is unavailable and no local PostgreSQL process is running. No application database was touched. See [Phase 5 record](../phase-5/Environment-Persistence-Record.md).

@@ -89,6 +89,22 @@ def test_weather_and_air_quality_are_acquired_and_reported_independently() -> No
     air_fetch.assert_called_once_with()
 
 
+def test_successful_refresh_invokes_sink_without_turning_sink_failure_into_provider_failure() -> (
+    None
+):
+    weather_fetch = Mock(return_value=weather_sample())
+    sink = Mock(side_effect=RuntimeError("database unavailable"))
+    context = ExternalEnvironmentAcquirer(
+        settings(), weather_fetcher=weather_fetch, snapshot_sink=sink
+    )
+    context.refresh_weather()
+    result = context.snapshot(now=NOW)
+    assert result["weather"]["status"] == "valid"
+    assert result["persistence"]["status"] == "error"
+    assert result["weather"]["observation"]["temperature_c"] == 27.2
+    sink.assert_called_once()
+
+
 def test_provider_reconnect_clears_error_without_changing_other_source() -> None:
     air_fetch = Mock(side_effect=[RuntimeError("offline"), air_quality_sample()])
     weather_fetch = Mock(return_value=weather_sample())
