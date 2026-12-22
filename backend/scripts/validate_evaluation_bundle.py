@@ -235,8 +235,9 @@ def _verify_research_export(
             if manifest_info.file_size > 1_000_000:
                 raise BundleError("Source export manifest exceeds the 1 MB safety limit.")
             csv_bytes = archive.read("data.csv")
+            export_manifest_bytes = archive.read("manifest.json")
         export_manifest = json.loads(
-            archive.read("manifest.json"), parse_constant=_reject_json_constant
+            export_manifest_bytes, parse_constant=_reject_json_constant
         )
     except (
         OSError,
@@ -617,3 +618,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
