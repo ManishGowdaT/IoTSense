@@ -31,3 +31,15 @@ test('authenticated workspace uses organization-scoped backend endpoints and no 
   assert.match(workspace, /Device data is stale/);
   assert.match(workspace, /role\s*!==\s*'viewer'/);
 });
+
+test('hybrid context, cause, recovery, source, and export labels preserve provenance', async () => {
+  const workspace = await read('../src/features/live/PersistedWorkspace.tsx');
+  assert.match(workspace, /External facility context/);
+  assert.match(workspace, /Modeled outdoor provider data/);
+  assert.match(workspace, /separate from indoor sensor measurements and hygiene scoring/);
+  assert.match(workspace, /Cause indicators and evidence quality/);
+  assert.match(workspace, /sensor_response_trend/);
+  assert.match(workspace, /modeled outdoor context is separate and not included in these exports/);
+  assert.match(workspace, /item\.source_mode\.replaceAll/);
+  assert.match(workspace, /Physical hardware/);
+});
