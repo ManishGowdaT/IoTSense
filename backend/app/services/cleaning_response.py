@@ -23,6 +23,7 @@ class MQ135TrendSample:
     source_mode: str
     observed_at: datetime
     calibration_approved: bool
+    sensor_id: UUID | None = None
 
 
 def calibration_is_approved(metadata: object) -> bool:
@@ -75,6 +76,7 @@ def assess_cleaning_response_trend(
     end = confirmed_utc + timedelta(seconds=WINDOW_SECONDS)
     before: list[MQ135TrendSample] = []
     after: list[MQ135TrendSample] = []
+    seen: set[UUID] = set()
     for sample in samples:
         if (
             sample.source_mode != "live_hardware"
@@ -93,6 +95,9 @@ def assess_cleaning_response_trend(
         observed_at = sample.observed_at.astimezone(UTC)
         if observed_at < start or observed_at > end:
             continue
+        if sample.id in seen:
+            continue
+        seen.add(sample.id)
         (before if observed_at < confirmed_utc else after).append(sample)
 
     result: dict[str, object] = {
@@ -109,6 +114,9 @@ def assess_cleaning_response_trend(
         "evidence_ids": [str(item.id) for item in [*before, *after]],
     }
     if len(before) < MIN_SAMPLES_PER_SIDE or len(after) < MIN_SAMPLES_PER_SIDE:
+        return result
+    if len({sample.sensor_id for sample in [*before, *after]}) != 1:
+        result["reason"] = "The reference window contains multiple MQ-135 sensors; a comparable single-sensor trend is unavailable."
         return result
 
     pre_median = float(median(sample.value for sample in before if sample.value is not None))

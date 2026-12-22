@@ -758,6 +758,7 @@ def cleaning_recovery(
                         else reading.observed_at
                     ),
                     calibration_approved=calibration_is_approved(metadata),
+                    sensor_id=sensor.id if sensor is not None else None,
                 )
             )
     items = []

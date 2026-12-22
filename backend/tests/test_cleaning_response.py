@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from dataclasses import replace
 from uuid import uuid4
 
 from app.services.cleaning_response import (
@@ -59,6 +60,27 @@ def test_missing_or_invalid_samples_keep_trend_unknown():
     assert result["post_sample_count"] == 2
     assert result["pre_median"] is None
     assert result["post_median"] is None
+
+
+def test_different_sensors_cannot_create_a_recovery_trend():
+    first, second = uuid4(), uuid4()
+    samples = [
+        replace(sample(80, offset), sensor_id=first) for offset in (-30, -20, -10)
+    ] + [
+        replace(sample(20, offset), sensor_id=second) for offset in (10, 20, 30)
+    ]
+    result = evaluate(samples)
+    assert result["status"] == "unknown"
+    assert "multiple" in result["reason"]
+
+
+def test_duplicate_observation_cannot_satisfy_minimum_sample_count():
+    pre = sample(80, -10)
+    post = sample(20, 10)
+    result = evaluate([pre] * 3 + [post] * 3)
+    assert result["status"] == "unknown"
+    assert result["pre_sample_count"] == 1
+    assert result["post_sample_count"] == 1
 
 
 def test_simulated_and_unapproved_samples_are_excluded():
