@@ -23,10 +23,14 @@ from app.models import (
     AuditLog,
     CleaningEvent,
     CleaningTask,
+    Device,
     Facility,
     HygieneScore,
     Incident,
     Organization,
+    Sensor,
+    SensorReading,
+    TelemetryEvent,
     User,
     UserSession,
     Washroom,
@@ -210,6 +214,9 @@ class OperationsLifecycleTests(unittest.TestCase):
         no_sensor_recovery = cleaning_recovery(self.room.id, 100, self.admin_auth, self.db)
         self.assertEqual(no_sensor_recovery["eri"]["with_observed_recovery"], 0)
         self.assertIsNone(no_sensor_recovery["items"][0]["recovery_seconds"])
+        self.assertEqual(
+            no_sensor_recovery["items"][0]["sensor_response_trend"]["status"], "unknown"
+        )
         self.db.add_all(
             [
                 HygieneScore(
@@ -276,6 +283,82 @@ class OperationsLifecycleTests(unittest.TestCase):
                 self.db,
             )
         self.assertEqual(self_confirmation.exception.status_code, 403)
+
+    def test_recovery_response_reports_only_calibrated_live_mq135_trend(self):
+        created = create_task(
+            CreateTaskRequest(washroom_id=self.room.id, title="Clean", assignee_id=self.staff.id),
+            self.admin_auth,
+            self.db,
+        )
+        _task_mutation(created["id"], self.staff_auth, self.db, transition="start")
+        _task_mutation(created["id"], self.staff_auth, self.db, transition="complete")
+        confirmation = confirm_cleaning(
+            created["id"],
+            CleaningConfirmationRequest(outcome="confirmed", note="Independent inspection"),
+            self.admin_auth,
+            self.db,
+        )
+        confirmed_at = confirmation["confirmed_at"]
+        device = Device(
+            id=uuid4(),
+            washroom_id=self.room.id,
+            name="ESP32",
+            device_key_hash="a" * 64,
+            status="online",
+        )
+        sensor = Sensor(
+            id=uuid4(),
+            device_id=device.id,
+            sensor_key="mq135",
+            model="MQ-135",
+            sensor_type="gas",
+            status="online",
+            calibration_metadata={
+                "calibration_version": "site-v1",
+                "approval": {
+                    "status": "approved",
+                    "approved_by": "reviewer",
+                    "approved_at": "2026-12-21T10:00:00Z",
+                },
+            },
+        )
+        records = []
+        points = [(80, -30), (82, -20), (78, -10), (50, 10), (48, 20), (52, 30)]
+        for sequence, (value, offset) in enumerate(points, 1):
+            observed_at = confirmed_at + timedelta(seconds=offset)
+            event = TelemetryEvent(
+                id=uuid4(),
+                device_id=device.id,
+                sequence=sequence,
+                observed_at=observed_at,
+                firmware_version="test",
+                source_mode="live_hardware",
+                payload_hash=str(sequence) * 64,
+                validation_result="accepted",
+            )
+            reading = SensorReading(
+                id=uuid4(),
+                telemetry_event_id=event.id,
+                sensor_id=sensor.id,
+                sensor_key="mq135",
+                metric="relative_index",
+                raw_value=value,
+                normalized_value=None,
+                unit="1",
+                quality="valid",
+                observed_at=observed_at,
+                metadata_json={},
+            )
+            records.extend((event, reading))
+        self.db.add_all([device, sensor, *records])
+        self.db.commit()
+
+        report = cleaning_recovery(self.room.id, 100, self.admin_auth, self.db)
+        trend = report["items"][0]["sensor_response_trend"]
+        self.assertEqual(trend["status"], "decreasing")
+        self.assertEqual(trend["pre_sample_count"], 3)
+        self.assertEqual(trend["post_sample_count"], 3)
+        self.assertIn("not proof of cleaning", trend["interpretation"])
 
     def test_rework_finding_reopens_task_and_keeps_inspection_audited(self):
         created = create_task(

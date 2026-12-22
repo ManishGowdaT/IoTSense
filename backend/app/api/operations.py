@@ -2,12 +2,12 @@ from __future__ import annotations
 
 # FastAPI dependencies are intentionally declared in endpoint parameter defaults.
 # ruff: noqa: B008
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.auth import AuthContext, require_csrf, require_roles
@@ -18,11 +18,20 @@ from app.models import (
     CleaningConfirmation,
     CleaningEvent,
     CleaningTask,
+    Device,
     Facility,
     HygieneScore,
     Incident,
+    Sensor,
+    SensorReading,
+    TelemetryEvent,
     User,
     Washroom,
+)
+from app.services.cleaning_response import (
+    MQ135TrendSample,
+    assess_cleaning_response_trend,
+    calibration_is_approved,
 )
 
 router = APIRouter(tags=["Alerts", "Cleaning"])
@@ -692,6 +701,7 @@ def cleaning_recovery(
     )
     recoverable = [row for row in confirmations if row.outcome == "confirmed"]
     scores_by_room: dict[UUID, list[HygieneScore]] = {}
+    trend_samples_by_room: dict[UUID, list[MQ135TrendSample]] = {}
     if recoverable:
         score_rows = db.scalars(
             select(HygieneScore)
@@ -706,6 +716,50 @@ def cleaning_recovery(
         )
         for score in score_rows:
             scores_by_room.setdefault(score.washroom_id, []).append(score)
+        trend_windows = [
+            and_(
+                Device.washroom_id == row.washroom_id,
+                SensorReading.observed_at >= row.confirmed_at - timedelta(seconds=300),
+                SensorReading.observed_at <= row.confirmed_at + timedelta(seconds=300),
+            )
+            for row in recoverable
+        ]
+        trend_rows = db.execute(
+            select(Device.washroom_id, SensorReading, Sensor, TelemetryEvent)
+            .join(TelemetryEvent, TelemetryEvent.id == SensorReading.telemetry_event_id)
+            .join(Device, Device.id == TelemetryEvent.device_id)
+            .outerjoin(Sensor, Sensor.id == SensorReading.sensor_id)
+            .where(
+                Device.washroom_id.in_({row.washroom_id for row in recoverable}),
+                TelemetryEvent.source_mode == "live_hardware",
+                TelemetryEvent.validation_result == "accepted",
+                SensorReading.sensor_key == "mq135",
+                SensorReading.metric == "relative_index",
+                or_(*trend_windows),
+            )
+            .order_by(SensorReading.observed_at, SensorReading.id)
+        ).all()
+        for room_id, reading, sensor, event in trend_rows:
+            metadata = (
+                sensor.calibration_metadata
+                if sensor is not None and isinstance(sensor.calibration_metadata, dict)
+                else {}
+            )
+            trend_samples_by_room.setdefault(room_id, []).append(
+                MQ135TrendSample(
+                    id=reading.id,
+                    value=float(reading.raw_value) if reading.raw_value is not None else None,
+                    unit=reading.unit,
+                    quality=reading.quality,
+                    source_mode=event.source_mode,
+                    observed_at=(
+                        reading.observed_at.replace(tzinfo=UTC)
+                        if reading.observed_at.tzinfo is None
+                        else reading.observed_at
+                    ),
+                    calibration_approved=calibration_is_approved(metadata),
+                )
+            )
     items = []
     durations = []
     for row in confirmations:
@@ -723,6 +777,15 @@ def cleaning_recovery(
         )
         item = _confirmation_data(row, score.calculated_at if score else None)
         item["environmental_recovery_score_id"] = score.id if score else None
+        item["sensor_response_trend"] = assess_cleaning_response_trend(
+            outcome=row.outcome,
+            confirmed_at=(
+                row.confirmed_at.replace(tzinfo=UTC)
+                if row.confirmed_at.tzinfo is None
+                else row.confirmed_at
+            ),
+            samples=trend_samples_by_room.get(row.washroom_id, []),
+        )
         items.append(item)
         if item["recovery_seconds"] is not None:
             durations.append(item["recovery_seconds"])
