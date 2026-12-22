@@ -82,3 +82,71 @@
 .api-environment-reading > small:first-child { text-transform: capitalize; }
 details.api-context-panel > summary { cursor: pointer; font-weight: 600; }
 details.api-context-panel[open] > summary { margin-bottom: 14px; }
+
+/* Phase 1 dashboard hierarchy: washroom score and live measurements lead. */
+.api-dashboard-title { align-items: center; margin: 0 0 20px; }
+.api-dashboard-title h1 { font-size: clamp(27px, 3vw, 38px); letter-spacing: -1.1px; }
+.api-dashboard-controls { display: flex; align-items: end; justify-content: flex-end; gap: 14px; flex-wrap: wrap; }
+.api-dashboard-score { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(220px, .8fr); gap: 14px; margin-bottom: 24px; }
+.api-score-hero { padding: clamp(20px, 3vw, 32px); min-height: 218px; }
+.api-score-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.api-score-heading h2 { margin: 8px 0 0; font-size: 18px; font-weight: 550; color: #4c5c6b; }
+.api-score-badge { border-radius: 999px; padding: 7px 11px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.api-score-badge.is-approved { color: #167248; background: #eaf6ef; }
+.api-score-badge.is-provisional { color: #8a5b0b; background: #fff5df; }
+.api-score-badge.is-unavailable { color: #687789; background: #eff2f5; }
+.api-score-main { display: flex; align-items: baseline; gap: 15px; margin: 21px 0 10px; }
+.api-score-main>strong { color: #172a3b; font-size: clamp(46px, 6vw, 68px); line-height: .98; letter-spacing: -3px; }
+.api-score-main>strong small { font-size: 18px; font-weight: 450; letter-spacing: -.3px; color: #778596; margin-left: 7px; }
+.api-score-main>span { font-size: 18px; font-weight: 600; color: #26394a; }
+.api-score-hero>p { max-width: 720px; margin: 0; color: #6f7f90; font-size: 12px; line-height: 1.55; }
+.api-score-hero>small { display: block; margin-top: 6px; color: #7c8997; font-size: 11px; line-height: 1.45; }
+.api-device-summary { padding: 22px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px; }
+.api-device-summary>strong { color: #25394b; font-size: 20px; text-transform: capitalize; }
+.api-device-summary>span:not(.api-eyebrow),.api-device-summary>small { color: #718091; font-size: 12px; line-height: 1.5; }
+.api-primary-metrics { margin: 0 0 25px; }
+.api-primary-metrics>.api-section-heading { margin-bottom: 12px; }
+.api-sensor-score-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin-bottom: 22px; }
+.api-sensor-score { min-width: 0; padding: 20px; }
+.api-sensor-score-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #68788a; font-size: 12px; font-weight: 600; }
+.api-sensor-score>strong { display: block; margin-top: 14px; color: #1b2c3b; font-size: 38px; letter-spacing: -1.2px; }
+.api-sensor-score>strong small { margin-left: 5px; color: #8793a0; font-size: 14px; font-weight: 450; letter-spacing: 0; }
+.api-sensor-index-label { display: block; margin-top: 2px; color: #738192; font-size: 11px; }
+.api-index-track { height: 6px; margin: 14px 0 15px; overflow: hidden; border-radius: 10px; background: #edf1f4; }
+.api-index-track>i { display: block; height: 100%; min-width: 0; border-radius: inherit; background: #1671cc; transition: width .35s ease; }
+.api-sensor-score>p { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 7px; color: #788696; font-size: 11px; }
+.api-sensor-score>p b { color: #34475a; font-weight: 550; }
+.api-sensor-score>small { color: #8994a0; font-size: 10px; }
+.api-environment-heading { margin: 0 0 12px; }
+.api-environment-heading>span { border: 1px solid #dbe5f0; border-radius: 999px; padding: 6px 9px; color: #506987; background: #f5f8fc; font-size: 10px; font-weight: 600; white-space: nowrap; }
+.api-primary-environment { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.api-primary-environment .api-environment-reading { min-height: 145px; background: #fff; }
+.api-environment-empty { padding: 20px; color: #758394; font-size: 12px; }
+.api-device-details { margin: 0 0 25px; padding: 15px 18px; }
+.api-device-details>summary { color: #4b5d70; cursor: pointer; font-size: 12px; font-weight: 600; }
+.api-device-details-content { display: grid; gap: 12px; padding-top: 15px; }
+.api-device-details-content>div:first-child p { margin: 6px 0 0; color: #738192; font-size: 11px; line-height: 1.5; }
+.api-device-details-content .api-reading-grid { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.api-dashboard-secondary { margin-top: 35px; }
+.api-dashboard-secondary>.api-summary-grid { margin-bottom: 15px; }
+.api-dashboard-secondary>.api-room-list { margin-bottom: 20px; }
+.api-dashboard-secondary+.api-operations { margin-top: 18px; }
+@media(max-width: 760px) {
+  .api-dashboard-title { align-items: flex-start; }
+  .api-dashboard-controls { justify-content: flex-start; }
+  .api-dashboard-score { grid-template-columns: 1fr; }
+  .api-primary-environment { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media(max-width: 520px) {
+  .api-dashboard-title { display: block; }
+  .api-dashboard-controls { display: grid; grid-template-columns: 1fr; margin-top: 14px; }
+  .api-dashboard-controls .api-facility-filter,.api-dashboard-controls select { width: 100%; max-width: none; }
+  .api-dashboard-controls .api-refresh { font-size: 11px; }
+  .api-score-hero,.api-device-summary { padding: 18px; }
+  .api-score-main { align-items: flex-start; flex-direction: column; gap: 7px; }
+  .api-score-main>strong { font-size: 52px; }
+  .api-sensor-score-grid,.api-primary-environment { grid-template-columns: 1fr; }
+  .api-sensor-score { padding: 17px; }
+  .api-environment-heading { align-items: flex-start; gap: 10px; }
+  .api-primary-environment .api-environment-reading { min-height: 125px; }
+}

@@ -43,3 +43,19 @@ test('hybrid context, cause, recovery, source, and export labels preserve proven
   assert.match(workspace, /item\.source_mode\.replaceAll/);
   assert.match(workspace, /Physical hardware/);
 });
+
+test('dashboard prioritizes the selected washroom score and keeps outdoor context identified', async () => {
+  const workspace = await read('../src/features/live/PersistedWorkspace.tsx');
+  const primaryStart = workspace.indexOf('api-dashboard-title');
+  const primaryScore = workspace.indexOf('api-dashboard-score');
+  const primaryReadings = workspace.indexOf('api-primary-metrics');
+  const secondaryOverview = workspace.indexOf('api-dashboard-secondary');
+  assert.ok(primaryStart >= 0 && primaryStart < primaryScore && primaryScore < primaryReadings);
+  assert.ok(primaryReadings < secondaryOverview, 'facility counts follow primary room metrics');
+  assert.match(workspace, /Relative response index/);
+  assert.match(workspace, /Raw ADC/);
+  assert.match(workspace, /Outdoor API/);
+  assert.match(workspace, /external_context\.filter/);
+  assert.match(workspace, /targetRoom\.hygiene_score\?\.value != null && targetRoom\.hygiene_score\.explanation/);
+  assert.doesNotMatch(workspace, /Outdoor API[^\n]{0,80}BME680/);
+});
