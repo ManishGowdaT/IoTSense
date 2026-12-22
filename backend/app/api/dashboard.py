@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.auth import AuthContext, get_auth_context
-from app.api.washrooms import live_washrooms
+from app.api.washrooms import is_current, live_washrooms
 from app.db.session import get_db
 from app.models import Facility, Incident, Washroom
 
@@ -49,8 +49,7 @@ def dashboard_summary(db: Session, auth: AuthContext, facility_id: UUID | None =
         fresh = False
         if latest:
             has_any_reading = True
-            age_seconds = (now - _utc(latest["received_at"])).total_seconds()
-            fresh = 0 <= age_seconds <= 300
+            fresh = is_current(latest["observed_at"], now)
             if fresh:
                 fresh_sources.add(latest["source_mode"])
         score = room["hygiene_score"]
@@ -78,7 +77,7 @@ def dashboard_summary(db: Session, auth: AuthContext, facility_id: UUID | None =
             "active_alert_count": active_alerts.get(room["washroom_id"], 0),
             "device_online": device_online,
             "device_reporting": device_reporting,
-            "device_status": "degraded" if "degraded" in device_statuses else "online" if device_online else "offline" if device_statuses else "not_configured",
+            "device_status": "online" if device_online else "degraded" if device_reporting else "offline" if device_statuses else "not_configured",
         })
 
     if not has_any_reading:

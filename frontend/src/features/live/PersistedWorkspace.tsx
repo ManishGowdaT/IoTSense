@@ -76,6 +76,11 @@ export function PersistedWorkspace() {
   const [loading, setLoading] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showAccountSetup, setShowAccountSetup] = useState(false);
+  const [inviteToken, setInviteToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [historyRows, setHistoryRows] = useState<HistoricalReading[]>([]);
@@ -277,10 +282,32 @@ export function PersistedWorkspace() {
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('');
+    setNotice('');
     try {
       const current = await requestJson<User>('/auth/login', { method: 'POST', body: { email, password } });
       setUser(current); setPassword('');
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Sign in failed.'); }
+    finally { setBusy(false); }
+  }
+
+  async function acceptInvitation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+    if (newPassword.length < 12) { setError('Use a password with at least 12 characters.'); return; }
+    if (newPassword !== confirmNewPassword) { setError('The passwords do not match.'); return; }
+    setBusy(true);
+    try {
+      await requestJson<void>('/auth/password-reset/confirm', {
+        method: 'POST',
+        body: { token: inviteToken.trim(), new_password: newPassword },
+      });
+      setShowAccountSetup(false);
+      setInviteToken('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setNotice('Account set up. Sign in with your invited email and new password.');
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not set up the account.'); }
     finally { setBusy(false); }
   }
 
@@ -393,16 +420,26 @@ export function PersistedWorkspace() {
   if (!sessionChecked) return <main className="api-workspace"><section className="api-card"><h1>IoTSense</h1><p>Checking your workspace session…</p></section></main>;
   if (!user) return <main className="api-workspace"><section className="api-login api-card">
     <div className="api-brand"><Activity /><span><b>IoTSense</b><small>Live facility workspace</small></span></div>
-    <h1>Sign in to view live readings</h1><p>Use your IoTSense workspace account. Readings come from the connected ESP32 device and are scoped to your organization.</p>
+    <h1>{showAccountSetup ? 'Create your account' : 'Sign in to view live readings'}</h1><p>{showAccountSetup ? 'Enter the invitation token sent by your IoTSense administrator and choose a password.' : 'Use your IoTSense workspace account. Readings come from the connected ESP32 device and are scoped to your organization.'}</p>
     {error && <div className="api-error" role="alert">{error}</div>}
-    <form onSubmit={signIn}><label>Email address<input required type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} /></label><label>Password<input required type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="button button-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button></form>
-    <p className="api-subtle">The account must already be provisioned by an IoTSense administrator.</p>
+    {notice && <p role="status">{notice}</p>}
+    {showAccountSetup ? <form onSubmit={acceptInvitation}>
+      <label>Invitation token<input required autoComplete="one-time-code" value={inviteToken} onChange={(event) => setInviteToken(event.target.value)} /></label>
+      <label>New password<input required minLength={12} type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+      <label>Confirm password<input required minLength={12} type="password" autoComplete="new-password" value={confirmNewPassword} onChange={(event) => setConfirmNewPassword(event.target.value)} /></label>
+      <button className="button button-primary" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>
+      <button className="button" type="button" onClick={() => { setShowAccountSetup(false); setError(''); }}>Back to sign in</button>
+    </form> : <>
+      <form onSubmit={signIn}><label>Email address<input required type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} /></label><label>Password<input required type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="button button-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button></form>
+      <p className="api-subtle">The account must be invited by an IoTSense administrator. For first-time local setup, run <code>python -m scripts.create_super_admin</code> from the backend directory.</p>
+      <button className="button" type="button" onClick={() => { setShowAccountSetup(true); setError(''); setNotice(''); }}>Create account with invitation</button>
+    </>}
   </section></main>;
 
   const device = targetRoom?.devices.find((item) => item.id === targetRoom.latest?.device_id) ?? targetRoom?.devices[0];
   const latest = targetRoom?.latest;
-  const secondsOld = latest ? Math.max(0, Math.floor((Date.now() - new Date(latest.received_at).getTime()) / 1000)) : null;
-  const reporting = Boolean(device && ['online', 'degraded'].includes(device.status) && secondsOld !== null && secondsOld <= 30);
+  const secondsOld = latest ? Math.floor((Date.now() - new Date(latest.observed_at).getTime()) / 1000) : null;
+  const reporting = Boolean(device && ['online', 'degraded'].includes(device.status) && secondsOld !== null && secondsOld >= 0 && secondsOld <= 30);
   const cards = readings.length ? readings : [
     { sensor_key: 'mq135', metric: 'analog_raw', value: null, unit: 'count', quality: 'missing', metadata: {} },
     { sensor_key: 'mq3', metric: 'analog_raw', value: null, unit: 'count', quality: 'missing', metadata: {} },
@@ -441,7 +478,7 @@ export function PersistedWorkspace() {
     {!targetRoom && <section className="api-card api-empty"><Building2 /><h2>Washroom is not configured in this account</h2><p>The API returned {rooms.length} active washroom{rooms.length === 1 ? '' : 's'} for this organization, but none matched North Wing · Washroom 1.</p></section>}
     {targetRoom && <>
       <section className="api-overview api-card"><div><span>HYGIENE INDICATOR</span><strong>{!targetRoom.hygiene_score ? 'Not calculated' : targetRoom.hygiene_score.value == null ? 'Unknown · no numeric score' : `${targetRoom.hygiene_score.value} / 100 · ${targetRoom.hygiene_score.classification}`}</strong><small>{targetRoom.hygiene_score ? `${targetRoom.hygiene_score.algorithm_version} · ${targetRoom.hygiene_score.quality} · ${targetRoom.hygiene_score.source_mode} · ${new Date(targetRoom.hygiene_score.calculated_at).toLocaleString()}` : 'No backend evaluation has been stored.'}</small>{targetRoom.hygiene_score?.explanation.slice(0, 3).map((line, index) => <small key={`${index}-${line}`}>{line}</small>)}</div><div><span>DEVICE</span><strong>{device?.status ?? 'Not assigned'}</strong><small>{device ? `${device.name}${device.firmware_version ? ` · firmware ${device.firmware_version}` : ''}${device.sensors.length ? ` · configured sensors: ${device.sensors.map((sensor) => `${sensor.sensor_key} (${sensor.status})`).join(', ')}` : ''}` : 'Assign a device to this washroom to receive readings.'}</small></div></section>
-      <section className="api-section-heading" id="persisted-readings"><div><h2>Current readings</h2><p>{latest ? `Observed ${new Date(latest.observed_at).toLocaleString()} · sequence ${latest.sequence}` : 'No telemetry has been persisted for this washroom yet.'}</p></div><span>{latest?.source_mode.replaceAll('_', ' ') ?? 'No data'}</span></section>
+      <section className="api-section-heading" id="persisted-readings"><div><h2>{latest && !reporting ? 'Last recorded readings' : 'Current readings'}</h2><p>{latest ? `Observed ${new Date(latest.observed_at).toLocaleString()} · sequence ${latest.sequence}` : 'No telemetry has been persisted for this washroom yet.'}</p></div><span>{latest?.source_mode.replaceAll('_', ' ') ?? 'No data'}</span></section>
       <section className="api-reading-grid">{cards.map((reading, index) => <article className="api-card api-reading" key={`${reading.sensor_key}-${reading.metric}-${index}`}><div className="api-reading-icon">{reading.metric.includes('temperature') ? <Thermometer /> : reading.metric.includes('humidity') ? <Droplets /> : reading.metric.includes('pressure') ? <Gauge /> : <Wind />}</div><small>{readingName(reading)}</small><strong>{displayValue(reading)}</strong><span className={`api-quality quality-${reading.quality}`}>{reading.quality.replaceAll('_', ' ')}</span><p>{sourceLabel(reading)}</p></article>)}</section>
       <section className="api-history-header" id="persisted-history"><div><h2>Reading history</h2><p>Time-bounded backend records using the selected report time range.</p></div><button className="button button-secondary" onClick={() => void loadHistory()} disabled={historyLoading}><RefreshCw size={14} />{historyLoading ? 'Loading…' : historyLoaded ? 'Refresh history' : 'Load history'}</button></section>
       <label className="api-facility-filter">History source<select aria-label="History source" value={historySource} onChange={(event) => setHistorySource(event.target.value)}><option value="live_hardware">Physical hardware</option><option value="simulation">Simulation only</option><option value="all">All accepted sources</option></select></label>

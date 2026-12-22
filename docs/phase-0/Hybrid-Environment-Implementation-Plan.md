@@ -1,0 +1,80 @@
+# IoTSense Option B — Phase 0 audit and implementation roadmap
+
+## Decision and baseline
+
+The user selected Option B: retain the ESP32 MQ-135 and MQ-3 channels and integrate Open-Meteo weather and air quality data. This roadmap governs subsequent hybrid integration phases 0–12. Previous roadmap records remain historical evidence.
+
+Repository baseline: HEAD `5949129`, with existing uncommitted firmware, gateway, backend, frontend and documentation changes. Preserve them. Previous code verification: 93 backend tests passed (2 integration skips), 20 gateway tests passed, 46 frontend/firmware contract tests passed, production build passed and firmware 1.1.0 compiled. These are historical results, not a fresh suite run.
+
+Hardware baseline: ESP32 COM13 previously delivered genuine MQ readings every 10 seconds with firmware 1.1.0. MQ-135 GPIO34 and MQ-3 GPIO35 use voltage dividers. BME680 on GPIO21/22 previously responded at 0x77 in position 1 but produced repeated suspect environmental values and zero gas resistance. Subsequent positions and position 1 retest failed detection. The current firmware uses 0x76. Leave BME680 unavailable until independently verified. Current runtime probe found no serial ports and no API listener at 127.0.0.1:8000; end-to-end runtime acceptance remains pending.
+
+## Public provider verification
+
+Both HTTPS endpoints returned genuine current model data during the Phase 0 probe (2026-12-22 provider timestamps). Bengaluru coordinates 12.9716, 77.5946 are provisional until the facility location is confirmed.
+
+| Provider | Requested fields | Observed response | Provider interval |
+|---|---|---|---|
+| Weather | temperature_2m, relative_humidity_2m, surface_pressure | 27.2 °C, 35%, 914.2 hPa at 16:45 Asia/Kolkata | 900 s |
+| Air quality | pm2_5, pm10, carbon_monoxide, nitrogen_dioxide, sulphur_dioxide, ozone, us_aqi | 22.2, 28.6, 376, 10.8, 6.6, 109 µg/m³; US AQI 118 at 11:00 GMT | 3600 s |
+
+These values are evidence of endpoint availability only. They are not stored as washroom sensor observations.
+
+- Weather endpoint: https://api.open-meteo.com/v1/forecast
+- Air quality endpoint: https://air-quality-api.open-meteo.com/v1/air-quality
+- Documentation: https://open-meteo.com/en/docs and https://open-meteo.com/en/docs/air-quality-api
+- Usage terms: https://open-meteo.com/en/terms
+
+Use UTC ISO timestamps or Unix time throughout ingestion. Preserve provider timestamp, retrieval timestamp, units, grid coordinates and facility association. Poll weather every 300 seconds and air quality every 900 seconds; polling does not increase underlying provider resolution. Open-Meteo provides modeled outdoor conditions. It cannot provide BME680 resistance or measured indoor VOC.
+
+## Dependency inventory
+
+| Component | Current relevant files | Required change |
+|---|---|---|
+| Firmware | firmware/esp32/IoTSenseLive.ino; diagnostics/BmePosition | Optional BME acquisition; preserve MQ raw counts, independent ADC mV/averages, boot IDs and interval |
+| USB gateway | gateway/run.py, telemetry.py, outbox.py | Accept MQ-only frames and explicit missing BME fields; preserve deduplication and sequence continuity |
+| Device registration | backend/app/api/devices.py | Support existing sensor inventory without fabricated online BME status |
+| Backend configuration | backend/app/core/config.py, backend/.env.example | Validated opt-in provider settings and facility coordinates |
+| Database | backend/app/models/entities.py; existing migrations | Dedicated facility environmental observations with provider attribution and idempotent time keys |
+| Live APIs | backend/app/api/telemetry.py, washrooms.py, dashboard.py | Keep device observations intact; expose facility context separately in scoped responses |
+| Scoring | backend/app/services/scoring.py, rules_v1.py, fusion_v1.py | Existing calibrated MQ rule is the starting point; preserve historical algorithm versions and approval gates |
+| Operations and research | backend/app/api/operations.py, analytics.py, research.py, notifications.py | Maintain provenance in histories, exports, alerts and cleaning evidence; external context cannot independently trigger local contamination conclusions |
+| Production frontend | frontend/src/features/live/PersistedWorkspace.tsx | Reuse environmental cards, histories and status components; compact accurate source label |
+| Legacy frontend | frontend/src/App.tsx, features/live/weather.ts, serial.ts, hygiene.ts, LiveWorkspace.tsx | Old weather helper exists in the browser prototype; avoid a second polling authority or simulated fallback in live mode |
+| Tests | backend/tests, gateway/tests, frontend/tests, firmware/esp32/tests | Regression coverage, provider contract fixtures, live smoke verification |
+
+## Data contract and implementation decisions
+
+- External observations are facility context with explicit provider identity and modeled outdoor scope. Do not write them into a physical device event or assign them to a BME680 sensor identity.
+- Model separate metric identifiers for PM2.5, PM10, CO, NO2, SO2, O3 and US AQI; preserve units. Weather surface pressure is hPa, or convert exactly by multiplying by 100 for a Pa representation.
+- Use independently timestamped current values, a unique provider/facility/metric/time key and bounded retry. Retain last known values with explicit stale status. A provider outage must not interrupt physical acquisition. Cache and refresh per facility, not per browser poll.
+- Keep location configuration server-side. Use fixed allowlisted provider hosts, bounded HTTP timeouts and response validation. No credentials in frontend or Git. Confirm non-commercial use conditions.
+- Use existing calibrated MQ-135 score rule after verifying calibration and approval. Proposed classification thresholds are 80 and 50; no operational score for uncalibrated measurements. MQ-3 is possible cleaning-agent response, not proof of cleaning. External humidity, modeled pollutants and AQI are contextual rather than indoor contamination inputs.
+- Preserve the existing UI and navigation. Display external readings in existing cards with concise source and age labels. The BME680 gas channel remains unavailable. Historical research exports retain original source and algorithm version.
+
+## Phase sequence and acceptance gates
+
+Per user instruction, complete software work first in every phase. Compile and run applicable software checks before connecting the ESP32. Perform firmware uploads and physical connection checks at the end of the phase when the user has connected the device; record any pending physical gate explicitly. Commit completed phase changes to main and push to origin/main after each phase. Preserve unrelated uncommitted changes and existing data.
+
+| Phase | Scope | Gate |
+|---|---|---|
+| 0 | Audit, provider probes, baseline and roadmap | Dependency inventory and documented provider responses; runtime unavailable recorded |
+| 1 | MQ-only firmware and gateway compatibility | Compile; parser contracts and genuine hardware frames when available |
+| 2 | Weather client | Valid UTC timestamps, units, retries and live provider response |
+| 3 | Air quality client | Valid modeled pollutant data, units and independent refresh |
+| 4 | Unified acquisition contracts | Explicit source, freshness, missing and error states; independent acquisition |
+| 5 | Database persistence | Additive migration tested on disposable database; deduplication and tenant scoping |
+| 6 | Revised hygiene evaluation | Versioned local MQ rules, calibrated anchors and approved bands; no external substitution |
+| 7 | Cause identification | Evidence-based local gas and external context descriptions |
+| 8 | Cleaning detection and recovery | MQ response trends and independent inspection; missing evidence remains unknown |
+| 9 | Alerts and notifications | Sustained calibrated deterioration, deduplicated incidents and source health |
+| 10 | Frontend integration | Existing pages, histories, exports, source labels and status consistent |
+| 11 | Recovery | Reconnect USB, retry HTTP, preserve outbox, resume after restart |
+| 12 | Final acceptance | Full software suite, production build, firmware compile, genuine hardware acceptance and updated research report |
+
+## Phase 0 outcome
+
+Planning and provider validation complete. Runtime baseline availability, facility coordinates, physical ADC safety/calibration, score-band approval and field research acceptance remain open. No firmware upload, migration, external ingestion or score changes were performed in this phase. Proceed to Phase 1 next.
+
+## Phase 1 outcome
+
+MQ-only firmware 1.2.0 and gateway compatibility implemented. Compilation and 68 contract tests passed. Physical upload and telemetry acceptance remain pending because no COM port was detected. See [Phase 1 record](../phase-1/Hybrid-MQ-Acquisition-Record.md).

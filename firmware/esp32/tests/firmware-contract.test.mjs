@@ -4,6 +4,24 @@ import test from 'node:test';
 
 const firmware = await readFile(new URL('../IoTSenseLive.ino', import.meta.url), 'utf8');
 
+test('hybrid firmware disables BME acquisition and I2C retries by default', () => {
+  assert.match(firmware, /BME680_ENABLED\s*=\s*false/);
+  assert.match(firmware, /if \(Config::BME680_ENABLED\) \{\s*Wire\.begin/);
+  assert.match(firmware, /if \(Config::BME680_ENABLED && !bmeDetected && bmeRetryScheduled/);
+  assert.match(firmware, /bmeHeaterEnabled = Config::BME680_ENABLED/);
+  assert.ok(firmware.includes('bme680_enabled'));
+});
+
+test('both gas branches close the sensor tree and outer JSON record', () => {
+  const endings = [...firmware.matchAll(/Serial\.printf\("(\\"gas_resistance\\".*?\})",/g)];
+  assert.equal(endings.length, 2);
+  const close = firmware.match(/Serial\.println\("(\}+)".*Close BME680/)?.[1];
+  for (const [, format] of endings) {
+    const field = format.replaceAll('\\"', '"').replace('%lu', '1').replace('%s', 'missing');
+    JSON.parse('{"sensors":{"bme680":{' + field + close);
+  }
+});
+
 test('hardware pinout and BME680 address remain fixed to the project wiring', () => {
   assert.match(firmware, /BME680_ADDRESS\s*=\s*0x76/);
   assert.match(firmware, /I2C_SDA_PIN\s*=\s*21/);

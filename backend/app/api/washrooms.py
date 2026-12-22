@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.auth import AuthContext, get_auth_context
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.models import (
     Device,
@@ -27,6 +28,12 @@ router = APIRouter(prefix="/api/v1/washrooms", tags=["Washrooms"])
 
 def _number(value: Decimal | None) -> float | None:
     return float(value) if value is not None else None
+
+
+def is_current(timestamp: datetime, now: datetime) -> bool:
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=UTC)
+    return 0 <= (now - timestamp).total_seconds() <= get_settings().hygiene_score_stale_after_seconds
 
 
 def live_washrooms(db: Session, auth: AuthContext, facility_id: UUID | None = None) -> dict[str, Any]:
@@ -111,6 +118,14 @@ def live_washrooms(db: Session, auth: AuthContext, facility_id: UUID | None = No
             .order_by(HygieneScore.calculated_at.desc())
             .limit(1)
         )
+        now = datetime.now(UTC)
+        if latest and not is_current(latest["observed_at"], now):
+            for reading in latest["readings"]:
+                if reading["quality"] in ("valid", "uncalibrated"):
+                    reading["quality"] = "stale"
+        if score and (not latest or not is_current(latest["observed_at"], now)
+                      or not is_current(score.calculated_at, now)):
+            score = None
         channel_contributions: list[dict[str, Any]] = []
         if score is not None:
             contribution_rows = db.execute(

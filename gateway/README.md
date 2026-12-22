@@ -10,7 +10,8 @@ From the repository root:
 py -3 -m pip install -r gateway/requirements.txt
 $env:IOTSENSE_API_URL = 'http://127.0.0.1:8000'
 $env:IOTSENSE_SERIAL_PORT = 'COM13' # replace with the ESP32 port from Device Manager
-$env:IOTSENSE_FIRMWARE_VERSION = '0.2.0'
+# Optional for legacy boards only. Omit unless the uploaded version is verified.
+# The board's own firmware_version takes precedence. Otherwise the default is unknown.
 $env:IOTSENSE_DEVICE_KEY = '<device key returned once by POST /api/v1/devices>'
 py -3 -m gateway.run
 ```

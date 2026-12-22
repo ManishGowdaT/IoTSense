@@ -26,13 +26,15 @@
 namespace Config {
 constexpr uint32_t SERIAL_BAUD = 115200;
 constexpr uint32_t SAMPLE_INTERVAL_MS = 10000;
-constexpr char FIRMWARE_VERSION[] = "1.1.0";
+constexpr char FIRMWARE_VERSION[] = "1.2.0";
 constexpr uint32_t BME_RETRY_INTERVAL_MS = 10000;
 constexpr uint8_t BME_MAX_INIT_ATTEMPTS = 3;
 
 constexpr uint8_t I2C_SDA_PIN = 21;
 constexpr uint8_t I2C_SCL_PIN = 22;
-constexpr uint8_t BME680_ADDRESS = 0x76;  // This hardware is confirmed at 0x76.
+// Enable only after physical sensor validation. Position tests found intermittent 0x77.
+constexpr bool BME680_ENABLED = false;
+constexpr uint8_t BME680_ADDRESS = 0x76;  // Configure the verified address when re-enabling.
 // Gas ADC low byte (field 0 + 14), which contains gas-valid/heater-stable.
 constexpr uint8_t BME680_FIELD0_REGISTER = 0x2B;
 constexpr uint8_t BME680_GAS_VALID_MASK = 0x20;
@@ -141,7 +143,7 @@ bool readBmeFieldStatus(uint8_t& status) {
   return readBmeRegister(Config::BME680_FIELD0_REGISTER, status);
 }
 
-bool bmeHeaterEnabled = true;
+bool bmeHeaterEnabled = Config::BME680_ENABLED;
 const char* bmeRecoveryReason = "none";
 
 bool verifyBmeConfiguration() {
@@ -203,6 +205,14 @@ struct BmeReading {
 BmeReading pendingBme{};
 bool samplePending = false;
 const char* mqQuality(const MqReading& reading);
+
+// Declare functions using BmeReading explicitly. Arduino's sketch preprocessor
+// otherwise emits these prototypes before the custom struct is declared.
+String makeApiTelemetry(uint32_t apiSequence, uint32_t sourceSequence, uint32_t uptimeMs,
+                        const MqReading& mq135, const MqReading& mq3, const BmeReading& bmeRead);
+bool enqueueNetworkTelemetry(uint32_t sourceSequence, uint32_t uptimeMs,
+                             const MqReading& mq135, const MqReading& mq3,
+                             const BmeReading& bmeRead);
 
 const char* mqApiQuality(const MqReading& reading) {
   return strcmp(mqQuality(reading), "valid") == 0 ? "uncalibrated" : "invalid";
@@ -463,7 +473,7 @@ int postQueuedRecord(const String& record) {
   http.addHeader("X-Device-Key", IOTSENSE_DEVICE_KEY);
   http.addHeader("Accept", "application/json");
   http.addHeader("Content-Type", "application/json");
-  const int code = http.POST(reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length());
+  const int code = http.POST(payload);
   http.end();
   return code;
 }
@@ -586,6 +596,7 @@ void emitTelemetry() {
   Serial.printf(",\"combined_gas_index\":%.2f,\"gas_status\":\"%s\"", combined, gasStatusFor(combined));
   Serial.printf(",\"bme680_valid\":%s,\"bme680_environment_valid\":%s,\"bme680_gas_valid\":%s,\"bme680_heater_stable\":%s,\"bme680_field_status\":%u",
     env.gasValid ? "true" : "false", env.environmentValid ? "true" : "false", env.gasValid ? "true" : "false", env.heaterStable ? "true" : "false", env.fieldStatus);
+  Serial.printf(",\"bme680_enabled\":%s", Config::BME680_ENABLED ? "true" : "false");
   if (env.environmentValid) {
     Serial.printf(",\"temperature_c\":%.2f,\"humidity_pct\":%.2f,\"pressure_pa\":%lu,\"pressure_hpa\":%.2f",
       env.temperatureC, env.humidityPct, static_cast<unsigned long>(env.pressurePa), env.pressurePa / 100.0f);
@@ -605,9 +616,10 @@ void emitTelemetry() {
     env.temperatureC, env.environmentQuality, env.humidityPct, env.environmentQuality, static_cast<unsigned long>(env.pressurePa), env.environmentQuality);
   else Serial.printf("null,\"unit\":\"Cel\",\"quality\":\"%s\"},\"humidity\":{\"value\":null,\"unit\":\"%%\",\"quality\":\"%s\"},\"pressure\":{\"value\":null,\"unit\":\"Pa\",\"quality\":\"%s\"},",
     env.environmentQuality, env.environmentQuality, env.environmentQuality);
-  if (env.gasValid) Serial.printf("\"gas_resistance\":{\"value\":%lu,\"unit\":\"ohm\",\"quality\":\"valid\"}}}\n",
+  if (env.gasValid) Serial.printf("\"gas_resistance\":{\"value\":%lu,\"unit\":\"ohm\",\"quality\":\"valid\"}",
     static_cast<unsigned long>(env.gasResistanceOhm));
-  else Serial.printf("\"gas_resistance\":{\"value\":null,\"unit\":\"ohm\",\"quality\":\"%s\"}}}\n", env.gasQuality);
+  else Serial.printf("\"gas_resistance\":{\"value\":null,\"unit\":\"ohm\",\"quality\":\"%s\"}", env.gasQuality);
+  Serial.println("}}}");  // Close BME680, sensors and the telemetry envelope.
   if (networkConfigurationPresent()) {
     if (!enqueueNetworkTelemetry(sourceSequence, sampleUptimeMs, mq135, mq3, env)) {
       Serial.println("[NETWORK] Frame not queued: time/API sequence unavailable or persistent outbox full.");
@@ -682,16 +694,21 @@ void setup() {
   Serial.println("IoTSense ESP32 USB sensor validation starting...");
 
   Serial.println("IOTSENSE_JSON_V1");
-  Wire.begin(Config::I2C_SDA_PIN, Config::I2C_SCL_PIN);
-  Wire.setTimeOut(100);
-  Serial.println("I2C started: SDA GPIO21, SCL GPIO22.");
+  if (Config::BME680_ENABLED) {
+    Wire.begin(Config::I2C_SDA_PIN, Config::I2C_SCL_PIN);
+    Wire.setTimeOut(100);
+    Serial.println("I2C started: SDA GPIO21, SCL GPIO22.");
 
-  Serial.println("Initializing BME680 at fixed I2C address 0x76...");
-  attemptBmeInitialization();
-  if (!bmeDetected) {
-    Serial.println("{\"type\":\"startup_error\",\"device_id\":\"ESP32-WASH-001\",\"code\":\"BME680_INIT_OR_CONFIG_FAILED\",\"address\":118}");
-    Serial.println("WARNING: BME680 initialization failed at 0x76; bounded retries continue while MQ reads run.");
-    Serial.println("Check 3.3V, GND, SDA GPIO21, SCL GPIO22, and the sensor connection.");
+    Serial.println("Initializing BME680 at fixed I2C address 0x76...");
+    attemptBmeInitialization();
+    if (!bmeDetected) {
+      Serial.println("{\"type\":\"startup_error\",\"device_id\":\"ESP32-WASH-001\",\"code\":\"BME680_INIT_OR_CONFIG_FAILED\",\"address\":118}");
+      Serial.println("WARNING: BME680 initialization failed at 0x76; bounded retries continue while MQ reads run.");
+      Serial.println("Check 3.3V, GND, SDA GPIO21, SCL GPIO22, and the sensor connection.");
+    }
+
+  } else {
+    Serial.println("BME680 acquisition disabled; environmental channels reported missing.");
   }
 
   analogReadResolution(12);
@@ -729,7 +746,7 @@ void setup() {
 
 void loop() {
   const uint32_t now = millis();
-  if (!bmeDetected && bmeRetryScheduled && static_cast<int32_t>(now - nextBmeRetryAt) >= 0) {
+  if (Config::BME680_ENABLED && !bmeDetected && bmeRetryScheduled && static_cast<int32_t>(now - nextBmeRetryAt) >= 0) {
     // Cap each retry burst but keep a slow retry path so a reconnected sensor is discovered.
     if (bmeInitAttempts >= Config::BME_MAX_INIT_ATTEMPTS) bmeInitAttempts = 0;
     attemptBmeInitialization();

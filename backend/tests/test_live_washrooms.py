@@ -108,6 +108,19 @@ class LiveWashroomReadTests(unittest.TestCase):
         self.assertEqual(result["washrooms"][0]["active_alert_count"], 1)
         self.assertTrue(result["washrooms"][0]["device_online"])
 
+    def test_delayed_event_does_not_revive_old_readings_or_score(self):
+        event = self.db.get(TelemetryEvent, self.event_id)
+        event.observed_at = datetime.now(UTC) - timedelta(hours=1)
+        self.db.commit()
+        auth = self.auth(self.org_id)
+        room = live_washrooms(self.db, auth)["items"][0]
+        self.assertEqual(room["latest"]["readings"][0]["quality"], "stale")
+        self.assertIsNone(room["hygiene_score"])
+        summary = dashboard_summary(self.db, auth)
+        self.assertEqual(summary["source_state"], "stale")
+        self.assertTrue(summary["washrooms"][0]["device_reporting"])
+        self.assertEqual(summary["washrooms"][0]["status"], "unknown")
+
     def test_dashboard_summary_does_not_leak_another_organization(self):
         result = dashboard_summary(self.db, self.auth(uuid4()))
         self.assertEqual(result["washroom_count"], 0)

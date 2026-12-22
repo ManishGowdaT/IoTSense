@@ -73,14 +73,22 @@ def map_firmware_record(
         raise TelemetryMappingError("uptime_ms must be a non-negative integer")
     if isinstance(gateway_sequence, bool) or not isinstance(gateway_sequence, int) or not 0 <= gateway_sequence <= 2_147_483_647:
         raise TelemetryMappingError("gateway_sequence must fit the backend sequence range")
+    firmware_version = record.get("firmware_version", firmware_version)
+    if not isinstance(firmware_version, str):
+        raise TelemetryMappingError("invalid firmware version")
     firmware_version = firmware_version.strip()
+    flags = record.get("quality", {})
+    if not isinstance(flags, dict):
+        raise TelemetryMappingError("invalid channel quality")
+
+    def quality_for(channel: str, available: bool) -> str:
+        flag = flags.get(channel, record.get(f"{channel}_quality", "valid"))
+        if flag not in ("valid", "invalid", "missing", "warming_up", "stale", "uncalibrated"):
+            raise TelemetryMappingError("unsupported channel quality")
+        return "missing" if not available and flag == "valid" else flag
     if not firmware_version or len(firmware_version) > 64:
         raise TelemetryMappingError("firmware_version is required")
 
-    mq135_raw = _number(record, "mq135_raw", 0, 4095)
-    mq3_raw = _number(record, "mq3_raw", 0, 4095)
-    if not mq135_raw.is_integer() or not mq3_raw.is_integer():
-        raise TelemetryMappingError("MQ ADC readings must be integers")
     provenance = {
         "device_id": DEVICE_ID,
         "boot_id": boot_id,
@@ -104,7 +112,15 @@ def map_firmware_record(
         ("mq135", "mq135_raw", "mq135_relative_index", "mq135_pin_voltage_v"),
         ("mq3", "mq3_raw", "mq3_relative_index", "mq3_pin_voltage_v"),
     ):
-        raw = int(_number(record, raw_key, 0, 4095))
+        quality = quality_for(key, True)
+        if quality == "missing":
+            observations.append(_observation(key, "analog_raw", None, "count", quality, provenance))
+            observations.append(_observation(key, "relative_index", None, "1", quality, provenance))
+            continue
+        count = _number(record, raw_key, 0, 4095)
+        if not count.is_integer():
+            raise TelemetryMappingError("MQ ADC readings must be integers")
+        raw = int(count)
         index = _number(record, index_key, 0, 100)
         voltage = _number(record, voltage_key, 0, 3.3)
         metadata = {**provenance, "relative_index": index, "adc_voltage_v": voltage}
@@ -112,31 +128,43 @@ def map_firmware_record(
             field = f"{key}_{suffix}"
             if field in record:
                 metadata[suffix] = _number(record, field, 0, upper)
-        observations.append(_observation(key, "analog_raw", raw, "count", "uncalibrated", metadata))
-        observations.append(_observation(key, "relative_index", index, "1", "uncalibrated", metadata))
+        if quality in ("valid", "uncalibrated"):
+            quality = "invalid" if raw in (0, 4095) else "uncalibrated"
+        observations.append(_observation(key, "analog_raw", raw, "count", quality, metadata))
+        observations.append(_observation(key, "relative_index", index, "1", quality, metadata))
 
     env_valid = record.get("bme680_environment_valid", record.get("bme680_valid")) is True
     gas_valid = (record.get("bme680_gas_valid") is True
                  and record.get("bme680_heater_stable") is True
                  and record.get("bme680_heater_enabled") is not False)
+    bme_enabled = record.get("bme680_enabled", True)
+    if not isinstance(bme_enabled, bool):
+        raise TelemetryMappingError("invalid BME680 acquisition state")
+    if not bme_enabled and (env_valid or gas_valid):
+        raise TelemetryMappingError("disabled BME680 cannot report valid measurements")
+    provenance = {**provenance, "bme680_enabled": bme_enabled}
     env_values: tuple[tuple[str, str, str, float, float, float], ...] = (
         ("temperature_c", "temperature_c", "Cel", -40, 85, 1),
         ("humidity_pct", "relative_humidity_pct", "%", 0, 100, 1),
         ("pressure_hpa", "pressure_pa", "Pa", 300, 1200, 100),
     )
     for source_key, metric, unit, low, high, multiplier in env_values:
-        if env_valid:
+        quality = quality_for(source_key.split("_")[0], env_valid)
+        if env_valid and quality == "valid":
+            if metric == "pressure_pa" and "pressure_pa" in record:
+                source_key, low, high, multiplier = "pressure_pa", 30000, 120000, 1
             value = _number(record, source_key, low, high) * multiplier
-            quality = "valid"
         else:
-            value, quality = None, "missing"
+            value = None
         observations.append(_observation("bme680", metric, value, unit, quality, provenance))
 
+    gas_quality = quality_for("gas_resistance", gas_valid)
+    gas_valid = gas_valid and gas_quality == "valid"
+    gas_value = None
     if gas_valid:
-        gas_kohm = _number(record, "gas_resistance_kohm", 0.000001, 1_000_000)
-        gas_value, gas_quality = gas_kohm * 1000, "valid"
-    else:
-        gas_value, gas_quality = None, "missing"
+        gas_value = (_number(record, "gas_resistance_ohm", 0.001, 1_000_000_000)
+                     if "gas_resistance_ohm" in record else
+                     _number(record, "gas_resistance_kohm", 0.000001, 1_000_000) * 1000)
     observations.append(_observation(
         "bme680", "gas_resistance_ohm", gas_value, "Ohm", gas_quality,
         {**provenance, "gas_valid": gas_valid, "heater_stable": record.get("bme680_heater_stable") is True},

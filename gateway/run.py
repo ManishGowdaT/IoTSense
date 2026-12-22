@@ -30,7 +30,7 @@ def _configuration() -> tuple[str, str, str, str, Path]:
     api_base = os.environ.get("IOTSENSE_API_URL", "http://127.0.0.1:8000").rstrip("/")
     key = os.environ.get("IOTSENSE_DEVICE_KEY", "").strip()
     port = os.environ.get("IOTSENSE_SERIAL_PORT", "").strip()
-    version = os.environ.get("IOTSENSE_FIRMWARE_VERSION", "")
+    version = os.environ.get("IOTSENSE_FIRMWARE_VERSION", "unknown")
     configured_spool = os.environ.get("IOTSENSE_OUTBOX_PATH")
     spool = Path(configured_spool) if configured_spool else Path.home() / ".iotsense" / "gateway.sqlite3"
     parsed = urlparse(api_base)
@@ -103,7 +103,9 @@ def _serial_reader(
         with serial.Serial(port_name, 115200, timeout=1, write_timeout=1) as port:
             LOG.info("USB serial open on %s at 115200 baud; waiting for %s", port_name, DEVICE_ID)
             while not stop.is_set():
-                raw = port.readline(MAX_SERIAL_LINE + 1)
+                raw = port.read_until(b"\n", MAX_SERIAL_LINE + 1)
+                while raw and not raw.endswith(b"\n") and len(raw) <= MAX_SERIAL_LINE and not stop.is_set():
+                    raw += port.read_until(b"\n", MAX_SERIAL_LINE + 1 - len(raw))
                 if not raw:
                     continue
                 if len(raw) > MAX_SERIAL_LINE:
@@ -120,6 +122,9 @@ def _serial_reader(
                     event = json.loads(line)
                     if not isinstance(event, dict):
                         raise TelemetryMappingError("serial JSON value is not an object")
+                    if event.get("type") == "startup_error":
+                        LOG.warning("ESP32 startup diagnostic: %r", str(event.get("code"))[:100])
+                        continue
                     sequence, inserted = outbox.enqueue(event, firmware_version=firmware_version)
                     if inserted:
                         LOG.info("Queued ESP32 reading as backend sequence %d", sequence)
