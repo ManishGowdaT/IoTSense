@@ -32,3 +32,24 @@
 
 **Phase 12 is not accepted.** The draft requires owner review and approval, exact M1–M4 definitions, frozen evaluation rules, accepted dependencies, and a real held-out dataset with independent labels. Once those gates pass, run the bundle validator, execute the protocol, and save the reproducible evaluation bundle before declaring handover complete.
 
+## Final software-gate update (22 December 2026)
+
+- Backend suite: **151 passed, 2 skipped, 19 subtests passed**. The skipped checks require disposable PostgreSQL concurrency and Redis integration services, so their local gates remain pending.
+- Frontend and firmware-contract suite: **48 passed**. Frontend TypeScript check and Vite production build passed.
+- Gateway suite after Phase 11 recovery changes: **24 passed**. Gateway undefined-name lint checks passed. Full Ruff still reports five pre-existing findings in unchanged gateway code/tests.
+- Firmware contract suite alone: **13 passed**.
+- Attempted compile of the actual `firmware/esp32/IoTSenseLive.ino` using installed ESP32 core 3.3.12 and Arduino CLI 1.5.1. Compilation was blocked while launching `xtensa-esp32-elf-g++.exe` with Windows **Illegal System DLL Relocation**. No Windows DLL, registry, security, Arduino core, or toolchain files were modified. The CI compile record is historical and does not establish this local attempt as successful.
+- No database migration, live provider fetch, authenticated API-to-database run, hardware upload, sensor test, or field evaluation was performed in this final gate.
+
+## Remaining acceptance checklist
+
+1. Resolve the local compiler launch issue through a supported Arduino/ESP32 toolchain update or run the pinned firmware compile in a clean CI/Windows environment. Do not replace system DLLs or weaken security controls.
+2. Run the PostgreSQL concurrency and Redis integration checks against disposable services, then verify migration head/parity on the intended local database without resetting existing data.
+3. Start the authenticated API and gateway with the retained outbox. Confirm a fresh ESP32 event is persisted and visible, then cause a temporary API outage and verify ordered replay after recovery.
+4. Physically disconnect/reconnect USB and confirm the gateway reopens the configured COM port while queued telemetry remains intact. Confirm Arduino Serial Monitor and the browser release the port before gateway testing.
+5. Verify the MQ analog divider output is within ESP32 ADC limits and inspect real MQ values. Keep BME680 disabled/unavailable unless its identity, environmental readings, and gas-valid/heater-stable behavior are physically verified.
+6. Confirm external Open-Meteo values remain explicitly modeled outdoor facility context and do not enter BME680 fields, indoor readings, local score evidence, operational alerts, or cleaning proof.
+7. Obtain research-owner approval for the evaluation protocol, model definitions, independent labels, split, metrics, and minimum denominators. Validate only a real eligible held-out evaluation bundle before claiming performance.
+
+Phase 12 remains **not accepted**. Software checks that ran locally passed, while the compiler, disposable-service integration, live workflow, physical hardware, provider/runtime, and research-owner gates above remain open.
+
