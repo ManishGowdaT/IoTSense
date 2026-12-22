@@ -66,12 +66,13 @@ class AlertStateMachineTests(unittest.TestCase):
         value: int = 50,
         quality: str = "uncalibrated",
         source_mode: str = "live_hardware",
+        validation_result: str = "accepted",
     ):
         observed = self.base + timedelta(seconds=offset)
         event = TelemetryEvent(
             id=uuid4(), device_id=self.device.id, sequence=self.sequence,
             observed_at=observed, firmware_version="test", source_mode=source_mode,
-            payload_hash=f"{self.sequence:064x}", validation_result="accepted",
+            payload_hash=f"{self.sequence:064x}", validation_result=validation_result,
         )
         reading = SensorReading(
             id=uuid4(), telemetry_event_id=event.id, sensor_id=self.sensor.id,
@@ -178,6 +179,30 @@ class AlertStateMachineTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(self.emit(10).state, "unavailable")
         self.assertEqual(self.db.scalar(select(func.count()).select_from(Incident)), 0)
+
+    def test_rejected_live_event_cannot_drive_alert_state(self):
+        rejected = self.emit(0, validation_result="rejected")
+        self.assertEqual(rejected.state, "unavailable")
+        self.assertEqual(self.db.scalar(select(func.count()).select_from(Incident)), 0)
+
+    def test_calibration_version_change_restarts_deterioration_continuity(self):
+        self.emit(0)
+        self.emit(10)
+        self.sensor.calibration_metadata = {
+            **self.sensor.calibration_metadata,
+            "calibration_version": "site-v2",
+        }
+        self.db.commit()
+
+        self.assertEqual(self.emit(20).state, "deterioration_pending")
+        state = self.db.scalar(select(WashroomAlertState))
+        restarted_at = state.deterioration_since
+        if restarted_at.tzinfo is None:
+            restarted_at = restarted_at.replace(tzinfo=UTC)
+        self.assertEqual(restarted_at, self.base + timedelta(seconds=20))
+        for offset in range(30, 140, 10):
+            self.assertFalse(self.emit(offset).opened)
+        self.assertTrue(self.emit(140).opened)
 
 
 if __name__ == "__main__":

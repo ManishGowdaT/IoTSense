@@ -99,6 +99,7 @@ def _latest_signal(
             SensorReading.sensor_key == "mq135",
             SensorReading.metric == "relative_index",
             TelemetryEvent.source_mode == "live_hardware",
+            TelemetryEvent.validation_result == "accepted",
         )
         .order_by(TelemetryEvent.received_at.desc(), TelemetryEvent.sequence.desc())
         .limit(1)
@@ -243,8 +244,10 @@ def process_alert_state(
 
     high, _reading_id, observed_at, calibration_version, severity = signal
     last_valid_at = _utc(state.last_valid_at)
-    continuous = last_valid_at is not None and evaluated_at - last_valid_at <= timedelta(
-        seconds=CONTINUITY_GAP_SECONDS
+    continuous = (
+        last_valid_at is not None
+        and evaluated_at - last_valid_at <= timedelta(seconds=CONTINUITY_GAP_SECONDS)
+        and state.calibration_version == calibration_version
     )
     if not continuous:
         state.deterioration_since = None
