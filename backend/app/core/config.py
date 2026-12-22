@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     api_prefix: str = "/api/v1"
     database_url: str = Field(
-        default="postgresql+psycopg://iotsense:iotsense@localhost:5432/iotsense"
+        default="postgresql+psycopg://iotsense:iotsense@127.0.0.1:5433/iotsense"
     )
     log_level: str = "INFO"
     session_cookie_name: str = "iotsense_session"
@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     telemetry_max_clock_skew_seconds: int = 900
     telemetry_max_past_age_seconds: int = 86400
     telemetry_max_payload_bytes: int = 65536
+    external_weather_enabled: bool = False
+    facility_latitude: float = Field(default=12.9716, ge=-90, le=90)
+    facility_longitude: float = Field(default=77.5946, ge=-180, le=180)
+    weather_refresh_seconds: int = Field(default=300, ge=60, le=86_400)
+    weather_request_timeout_seconds: float = Field(default=8.0, gt=0, le=30)
     hygiene_score_clean_min: int | None = None
     hygiene_score_moderate_min: int | None = None
     hygiene_score_bands_version: str | None = Field(default=None, max_length=48)

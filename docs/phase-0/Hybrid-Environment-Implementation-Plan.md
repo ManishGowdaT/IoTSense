@@ -78,3 +78,7 @@ Planning and provider validation complete. Runtime baseline availability, facili
 ## Phase 1 outcome
 
 MQ-only firmware 1.2.0 and gateway compatibility implemented. Compilation and 68 contract tests passed. Physical upload and telemetry acceptance remain pending because no COM port was detected. See [Phase 1 record](../phase-1/Hybrid-MQ-Acquisition-Record.md).
+
+## Phase 2 outcome
+
+The backend Open-Meteo weather client and focused regression tests are implemented. The client validates units, interval, source timestamps, ranges, response size and provider host, and labels the result as modeled outdoor facility context. Provider retrieval is opt-in and is not connected to ESP32 telemetry, the database, API routes, UI or hygiene scoring. Changed-file Ruff checks and the backend suite passed (105 passed, 2 skipped, 19 subtests). A repo-wide Ruff invocation surfaced 171 pre-existing findings in unrelated files. A fresh smoke fetch through the new client remains pending because DNS resolution is unavailable in the current sandbox. See [Phase 2 record](../phase-2/Weather-Client-Record.md).
