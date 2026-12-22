@@ -83,3 +83,15 @@ test('authenticated workspace navigation uses browser routes and distinct page v
   assert.match(workspace, /page\.id === 'operations' && <>/);
   assert.doesNotMatch(workspace, /scrollIntoView/);
 });
+
+test('washroom and sensor detail views are room-scoped and use persisted previous readings', async () => {
+  const workspace = await read('../src/features/live/PersistedWorkspace.tsx');
+  assert.match(workspace, /location\.pathname\.startsWith\('\/app\/washrooms\/'\)/);
+  assert.match(workspace, /navigate\(`\/app\/washrooms\/\$\{room\.id\}`\)/);
+  assert.match(workspace, /routeWashroomId \|\| selectedRoom/);
+  assert.match(workspace, /page\.id === 'washroom-detail' \|\| page\.id === 'sensors'/);
+  assert.match(workspace, /historyRows\.slice\(0, 10\)/);
+  assert.match(workspace, /source_mode\.replaceAll/);
+  assert.match(workspace, /quality\.replaceAll/);
+  assert.match(workspace, /Raw sample remains/);
+});

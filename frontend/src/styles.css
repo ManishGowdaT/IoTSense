@@ -139,11 +139,18 @@ details.api-context-panel[open] > summary { margin-bottom: 14px; }
 .api-dashboard-secondary>.api-summary-grid { margin-bottom: 15px; }
 .api-dashboard-secondary>.api-room-list { margin-bottom: 20px; }
 .api-dashboard-secondary+.api-operations { margin-top: 18px; }
+.api-room-row:has(button) { grid-template-columns: minmax(140px, 1.3fr) minmax(95px, .9fr) minmax(100px, .9fr) minmax(145px, 1fr) auto; }
+.api-room-row>.button { min-height: 32px; padding: 6px 9px; font-size: 10px; white-space: nowrap; }
+.api-detail-history { margin-top: 20px; }
+.api-detail-history .api-section-heading { align-items: center; }
+.api-detail-history .api-section-heading p { line-height: 1.5; }
 @media(max-width: 760px) {
   .api-dashboard-title { align-items: flex-start; }
   .api-dashboard-controls { justify-content: flex-start; }
   .api-dashboard-score { grid-template-columns: 1fr; }
   .api-primary-environment { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .api-room-row:has(button) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .api-room-row>.button { justify-self: start; }
 }
 @media(max-width: 520px) {
   .api-dashboard-title { display: block; }
