@@ -68,6 +68,13 @@ class TelemetryObservation(BaseModel):
     quality: str = "valid"
     metadata: dict[str, object] = Field(default_factory=dict, max_length=32)
 
+    @field_validator("value", mode="before")
+    @classmethod
+    def reject_boolean_measurement(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Boolean values are not sensor measurements.")
+        return value
+
     @field_validator("value")
     @classmethod
     def finite_value(cls, value: float | None) -> float | None:

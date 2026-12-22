@@ -154,7 +154,13 @@ def evaluate(
         if reading.sensor_key != "mq135" or reading.metric != "relative_index":
             ignored += 1
             continue
-        if reading.quality != "valid" or reading.value is None or not math.isfinite(reading.value):
+        if (
+            reading.quality != "valid"
+            or reading.value is None
+            or isinstance(reading.value, bool)
+            or not isinstance(reading.value, (int, float))
+            or not math.isfinite(reading.value)
+        ):
             if reading.quality == "uncalibrated":
                 saw_uncalibrated = True
             elif reading.quality == "stale":

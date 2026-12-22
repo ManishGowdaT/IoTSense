@@ -1,6 +1,7 @@
 import unittest
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
+
 from pydantic import ValidationError
 
 from app.core.config import Settings
@@ -75,6 +76,17 @@ class HygieneRuleV1Tests(unittest.TestCase):
         self.assertIsNone(result.score)
         self.assertEqual(result.classification, "unknown")
         self.assertEqual(result.quality, "uncalibrated")
+
+    def test_boolean_measurement_is_invalid_and_cannot_score(self):
+        result = evaluate(
+            washroom_id=self.washroom_id,
+            observations=[self.observation(value=True)],
+            now=self.now,
+            config=self.config,
+        )
+        self.assertIsNone(result.score)
+        self.assertEqual(result.classification, "unknown")
+        self.assertEqual(result.quality, "invalid")
 
     def test_score_bands_require_threshold_pair_version_and_approver(self):
         self.assertIsNone(Settings(_env_file=None).hygiene_score_clean_min)

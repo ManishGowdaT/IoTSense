@@ -17,6 +17,7 @@ from app.db.base import Base
 from app.models import (
     Device,
     Facility,
+    FacilityEnvironmentObservation,
     HygieneScore,
     Incident,
     Notification,
@@ -284,7 +285,7 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
         self.assertEqual(by_sensor["mq135"], Decimal("507.000000"))
         self.assertEqual(by_sensor["mq3"], Decimal("738.000000"))
 
-    def test_numeric_score_requires_approved_calibration_and_versioned_bands(self):
+    def test_numeric_score_uses_calibrated_mq135_not_external_context(self):
         sensor = self.session.get(Sensor, self.mq135_sensor_id)
         sensor.calibration_metadata = {
             "calibration_version": "mq135-campus-v1",
@@ -302,6 +303,40 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
             hygiene_score_moderate_min=50,
             hygiene_score_bands_version="campus-bands-v1",
             hygiene_score_approved_by="review-board-reference",
+        )
+        outdoor_time = datetime.now(UTC)
+        common_environment = {
+            "facility_id": self.facility_id,
+            "scope": "modeled_outdoor_facility_context",
+            "observed_at": outdoor_time,
+            "retrieved_at": outdoor_time,
+            "requested_latitude": Decimal("12.9716"),
+            "requested_longitude": Decimal("77.5946"),
+            "provider_grid_latitude": Decimal("13.0000"),
+            "provider_grid_longitude": Decimal("77.5000"),
+            "quality": "valid",
+        }
+        self.session.add_all(
+            [
+                FacilityEnvironmentObservation(
+                    id=uuid4(),
+                    provider="open_meteo_weather",
+                    metric="temperature_2m",
+                    value=Decimal("27.2"),
+                    unit="°C",
+                    provider_interval_seconds=900,
+                    **common_environment,
+                ),
+                FacilityEnvironmentObservation(
+                    id=uuid4(),
+                    provider="open_meteo_air_quality",
+                    metric="us_aqi",
+                    value=Decimal("118"),
+                    unit="USAQI",
+                    provider_interval_seconds=3600,
+                    **common_environment,
+                ),
+            ]
         )
         with patch("app.services.scoring.get_settings", return_value=score_settings):
             _accept_telemetry(self.payload(), self.key, self.session)
@@ -325,6 +360,24 @@ class TelemetryIngestionPersistenceTests(unittest.TestCase):
         self.assertEqual(
             linked_reading.quality, "uncalibrated"
         )  # source evidence is never rewritten
+        self.assertEqual(
+            self.session.scalar(
+                select(func.count())
+                .select_from(ScoreInput)
+                .where(ScoreInput.hygiene_score_id == score.id)
+            ),
+            1,
+        )
+
+    def test_boolean_sensor_value_is_rejected_before_event_persistence(self):
+        with self.assertRaises(ValidationError):
+            TelemetryObservation(
+                sensor_key="mq135",
+                metric="relative_index",
+                value=True,
+                unit="1",
+                quality="valid",
+            )
 
     def test_paper_fusion_persists_four_channel_score_and_weighted_contributions(self):
         approval = {

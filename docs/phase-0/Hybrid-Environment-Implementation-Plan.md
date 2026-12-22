@@ -94,3 +94,7 @@ Added `environment-context-v1` in-memory states and independent app-lifespan pol
 ## Phase 5 outcome
 
 Added migration `0008_facility_environment_observations`, a separate facility-context model, and idempotent tenant-scoped persistence. Automatic persistence requires an explicit facility UUID and external context opt-in. Sixteen focused tests and changed-file Ruff checks passed. The backend suite passed (134 passed, 2 skipped, 19 subtests). The PostgreSQL upsert compiles and Alembic generated SQL through head, but live PostgreSQL upgrade/rollback validation remains pending because Docker Desktop is unavailable and no local PostgreSQL process is running. No application database was touched. See [Phase 5 record](../phase-5/Environment-Persistence-Record.md).
+
+## Phase 6 outcome
+
+The existing `hygiene-v1` remains the local calibrated MQ-135 scorer. It uses explicit sensor calibration approval and versioned score bands; external modeled context is not a score input. Boolean telemetry values are now rejected before numeric coercion and the scorer rejects booleans/non-numeric runtime values. Regression tests verify outside-context rows cannot influence the score. Changed-file Ruff checks and 17 focused tests passed; the full backend suite passed (136 passed, 2 skipped, 19 subtests). The current local configuration has no approved score bands, so numeric score acceptance remains pending calibration and review. See [Phase 6 record](../phase-6/Hybrid-Hygiene-Evaluation-Record.md).
