@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "0008_facility_environment_observations"
+revision = "0008_facility_env"
 down_revision = "0007_research_inspections"
 branch_labels = None
 depends_on = None

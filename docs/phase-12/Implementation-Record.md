@@ -41,9 +41,18 @@
 - Attempted compile of the actual `firmware/esp32/IoTSenseLive.ino` using installed ESP32 core 3.3.12 and Arduino CLI 1.5.1. Compilation was blocked while launching `xtensa-esp32-elf-g++.exe` with Windows **Illegal System DLL Relocation**. No Windows DLL, registry, security, Arduino core, or toolchain files were modified. The CI compile record is historical and does not establish this local attempt as successful.
 - No database migration, live provider fetch, authenticated API-to-database run, hardware upload, sensor test, or field evaluation was performed in this final gate.
 
+### CI findings and remediation
+
+The pushed CI run [#54](https://github.com/ManishGowdaT/IoTSense/actions/runs/51073647110) compiled the ESP32 firmware successfully and passed gateway tests. It also confirmed two defects that the earlier local checks had not covered:
+
+- PostgreSQL rejected migration revision `0008_facility_environment_observations` because the identifier exceeded Alembic's default `alembic_version.version_num` width of 32 characters. The revision identifier is now `0008_facility_env`. Its migration filename and schema change remain unchanged. No existing database was upgraded or rewritten during this correction.
+- `npm audit` found critical Vite 6.4.5 and moderate semver 6.3.1 advisories. `npm audit fix` updated the lockfile to Vite 6.4.6 and semver 6.3.2 without changing `package.json` or the declared major-version ranges. Local frontend tests and build passed after the update. Local audit verification could not contact `registry.npmjs.org` due DNS/network restrictions, so CI must confirm the audit result.
+
+Run #54's PostgreSQL failure occurred at `alembic upgrade head`; its backend tests and Ruff step had passed. A new CI run is required to verify the shortened revision and updated lockfile together.
+
 ## Remaining acceptance checklist
 
-1. Resolve the local compiler launch issue through a supported Arduino/ESP32 toolchain update or run the pinned firmware compile in a clean CI/Windows environment. Do not replace system DLLs or weaken security controls.
+1. The pinned firmware compile passed in CI run #54. The local Arduino CLI still fails with the DLL relocation error. Leave Windows system DLLs and security settings untouched. A clean CI compile remains the verified firmware build path.
 2. Run the PostgreSQL concurrency and Redis integration checks against disposable services, then verify migration head/parity on the intended local database without resetting existing data.
 3. Start the authenticated API and gateway with the retained outbox. Confirm a fresh ESP32 event is persisted and visible, then cause a temporary API outage and verify ordered replay after recovery.
 4. Physically disconnect/reconnect USB and confirm the gateway reopens the configured COM port while queued telemetry remains intact. Confirm Arduino Serial Monitor and the browser release the port before gateway testing.
