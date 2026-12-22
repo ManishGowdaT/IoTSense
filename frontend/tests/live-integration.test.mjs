@@ -69,3 +69,17 @@ test('sensor details show optional calibrated millivolts separately from origina
   assert.match(workspace, /Outdoor air-quality context/);
   assert.match(workspace, /do not represent indoor washroom air or BME680 gas resistance/);
 });
+
+test('authenticated workspace navigation uses browser routes and distinct page views', async () => {
+  const workspace = await read('../src/features/live/PersistedWorkspace.tsx');
+  for (const path of ['/app/dashboard', '/app/washrooms', '/app/sensors/mq135-sample', '/app/reading-history', '/app/analytics', '/app/alerts', '/app/devices', '/app/settings']) {
+    assert.ok(workspace.includes(`path: '${path}'`), `missing live workspace route ${path}`);
+  }
+  assert.match(workspace, /useLocation\(\)/);
+  assert.match(workspace, /useNavigate\(\)/);
+  assert.match(workspace, /aria-current=\{page\.id === item\.id \? 'page' : undefined\}/);
+  assert.match(workspace, /page\.id === 'history' && <>/);
+  assert.match(workspace, /page\.id === 'analytics' && <>/);
+  assert.match(workspace, /page\.id === 'operations' && <>/);
+  assert.doesNotMatch(workspace, /scrollIntoView/);
+});
