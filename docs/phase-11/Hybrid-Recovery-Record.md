@@ -17,10 +17,11 @@ The USB gateway opened the configured serial port once. A serial open/read excep
 ## Verification
 
 - Gateway tests: **24 passed** using `py -3 -m unittest discover -s gateway/tests -v`.
+- GitHub Actions run **#55** passed the gateway job, including gateway tests and dependency audit, on the final Phase 12 software commit.
 - Focused Ruff undefined-name checks passed. Full Ruff reports five existing findings in unchanged code: two `TRY004` warnings in `gateway/run.py` and three `SIM117` warnings in existing configuration tests. They are outside this recovery change and were left untouched.
 - `git diff --check` reported pre-existing trailing whitespace in the user's modified `docs/phase-11/Implementation-Record.md`. That file was not changed as part of this implementation.
 - No live API, physical USB disconnect/reconnect, ESP32, database, or deployment checks were run. No firmware upload was performed.
 
 ## Acceptance gate
 
-Phase 11 remains **partially implemented and not accepted**. Software contract tests confirm gateway retry and queue durability. Physical serial disconnect/reconnect, live API outage recovery, process restart against the user's retained local outbox, and device-to-database replay still require environment-level verification. Earlier phases' open acceptance gates also remain open.
+Phase 11 remains **partially implemented and not accepted**. Local and CI software contract tests confirm gateway retry and queue durability. Physical serial disconnect/reconnect, live API outage recovery, process restart against the user's retained local outbox, and device-to-database replay still require environment-level verification. Earlier phases' open acceptance gates also remain open.

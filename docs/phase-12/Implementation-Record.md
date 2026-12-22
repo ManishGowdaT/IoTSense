@@ -50,15 +50,17 @@ The pushed CI run [#54](https://github.com/ManishGowdaT/IoTSense/actions/runs/51
 
 Run #54's PostgreSQL failure occurred at `alembic upgrade head`; its backend tests and Ruff step had passed. A new CI run is required to verify the shortened revision and updated lockfile together.
 
+CI run [#55](https://github.com/ManishGowdaT/IoTSense/actions/runs/51074664950), for commit `a396f0b630540307436b31573fb6ce67e3b4c1d4`, completed successfully across all four jobs. This verified frontend tests, production build and `npm audit`; backend tests, Ruff, PostgreSQL migration upgrade/parity and rollback/re-upgrade/parity, and dependency audit; gateway tests/audit and firmware contracts; and ESP32 compilation using the workflow-pinned toolchain. The local Windows compiler-launch issue remains environment-specific. It does not block the verified CI firmware compile.
+
 ## Remaining acceptance checklist
 
-1. The pinned firmware compile passed in CI run #54. The local Arduino CLI still fails with the DLL relocation error. Leave Windows system DLLs and security settings untouched. A clean CI compile remains the verified firmware build path.
-2. Run the PostgreSQL concurrency and Redis integration checks against disposable services, then verify migration head/parity on the intended local database without resetting existing data.
+1. The pinned firmware compile passed in CI runs #54 and #55. The local Arduino CLI still fails with the DLL relocation error. Leave Windows system DLLs and security settings untouched. A clean CI compile is the verified firmware build path.
+2. Disposable PostgreSQL/Redis CI tests and migration upgrade/parity/rollback/re-upgrade checks passed in run #55. The intended local database revision remains unverified. Check it without resetting existing data before applying any migration locally.
 3. Start the authenticated API and gateway with the retained outbox. Confirm a fresh ESP32 event is persisted and visible, then cause a temporary API outage and verify ordered replay after recovery.
 4. Physically disconnect/reconnect USB and confirm the gateway reopens the configured COM port while queued telemetry remains intact. Confirm Arduino Serial Monitor and the browser release the port before gateway testing.
 5. Verify the MQ analog divider output is within ESP32 ADC limits and inspect real MQ values. Keep BME680 disabled/unavailable unless its identity, environmental readings, and gas-valid/heater-stable behavior are physically verified.
 6. Confirm external Open-Meteo values remain explicitly modeled outdoor facility context and do not enter BME680 fields, indoor readings, local score evidence, operational alerts, or cleaning proof.
 7. Obtain research-owner approval for the evaluation protocol, model definitions, independent labels, split, metrics, and minimum denominators. Validate only a real eligible held-out evaluation bundle before claiming performance.
 
-Phase 12 remains **not accepted**. Software checks that ran locally passed, while the compiler, disposable-service integration, live workflow, physical hardware, provider/runtime, and research-owner gates above remain open.
+Phase 12 remains **not accepted**. The complete CI software gate passes. Live API/provider operation, authenticated API-to-database workflow, physical hardware/serial checks, and research-owner protocol approval with eligible evaluation data remain open.
 
