@@ -26,6 +26,7 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import SessionLocal
 from app.services.alert_state_machine import mark_stale_alert_states
+from app.services.environment_context import ExternalEnvironmentAcquirer
 
 configure_logging()
 settings = get_settings()
@@ -44,7 +45,7 @@ def _sweep_alert_states() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app: FastAPI):
     async def alert_sweeper() -> None:
         while True:
             try:
@@ -53,15 +54,24 @@ async def lifespan(_app: FastAPI):
                 logger.exception("alert_state_sweep_failed")
             await asyncio.sleep(30)
 
-    task = asyncio.create_task(alert_sweeper(), name="iotsense-alert-state-sweeper")
+    alert_task = asyncio.create_task(alert_sweeper(), name="iotsense-alert-state-sweeper")
+    environment = ExternalEnvironmentAcquirer(settings)
+    app.state.environment_context = environment
+    environment_task = None
+    if settings.external_weather_enabled:
+        environment_task = asyncio.create_task(
+            environment.run(), name="iotsense-environment-context-poller"
+        )
     try:
         yield
     finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        active_tasks = [alert_task]
+        if environment_task is not None:
+            active_tasks.append(environment_task)
+        for task in active_tasks:
+            task.cancel()
+        await asyncio.gather(*active_tasks, return_exceptions=True)
+
 
 app = FastAPI(
     title=settings.app_name,

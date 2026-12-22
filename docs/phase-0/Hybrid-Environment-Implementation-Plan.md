@@ -86,3 +86,7 @@ The backend Open-Meteo weather client and focused regression tests are implement
 ## Phase 3 outcome
 
 The independent Open-Meteo Air Quality API client and focused tests are implemented. Seven modeled metrics preserve their provider units, timestamps, facility/grid coordinates and source scope. Per-metric missing/invalid values remain empty. The independent 900-second refresh setting is defined for Phase 4 scheduling. No API, persistence, UI, telemetry or scoring integration is performed in this phase. A live smoke request through this client remains pending because sandbox DNS is unavailable. See [Phase 3 record](../phase-3/Air-Quality-Client-Record.md).
+
+## Phase 4 outcome
+
+Added `environment-context-v1` in-memory states and independent app-lifespan poll loops, opt-in behind `EXTERNAL_WEATHER_ENABLED`. Weather and air quality retain separate timestamps, scopes, statuses and cached successful values. Provider errors do not block the other source or API event loop. Six focused tests and changed-file Ruff checks passed. The backend suite passed (124 passed, 2 skipped, 19 subtests). No public route, database persistence, frontend integration or scoring change is included. See [Phase 4 record](../phase-4/Environment-Context-Contract-Record.md).
