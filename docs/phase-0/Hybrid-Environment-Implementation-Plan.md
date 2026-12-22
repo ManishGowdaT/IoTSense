@@ -82,3 +82,7 @@ MQ-only firmware 1.2.0 and gateway compatibility implemented. Compilation and 68
 ## Phase 2 outcome
 
 The backend Open-Meteo weather client and focused regression tests are implemented. The client validates units, interval, source timestamps, ranges, response size and provider host, and labels the result as modeled outdoor facility context. Provider retrieval is opt-in and is not connected to ESP32 telemetry, the database, API routes, UI or hygiene scoring. Changed-file Ruff checks and the backend suite passed (105 passed, 2 skipped, 19 subtests). A repo-wide Ruff invocation surfaced 171 pre-existing findings in unrelated files. A fresh smoke fetch through the new client remains pending because DNS resolution is unavailable in the current sandbox. See [Phase 2 record](../phase-2/Weather-Client-Record.md).
+
+## Phase 3 outcome
+
+The independent Open-Meteo Air Quality API client and focused tests are implemented. Seven modeled metrics preserve their provider units, timestamps, facility/grid coordinates and source scope. Per-metric missing/invalid values remain empty. The independent 900-second refresh setting is defined for Phase 4 scheduling. No API, persistence, UI, telemetry or scoring integration is performed in this phase. A live smoke request through this client remains pending because sandbox DNS is unavailable. See [Phase 3 record](../phase-3/Air-Quality-Client-Record.md).

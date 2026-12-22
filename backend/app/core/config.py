@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     facility_longitude: float = Field(default=77.5946, ge=-180, le=180)
     weather_refresh_seconds: int = Field(default=300, ge=60, le=86_400)
     weather_request_timeout_seconds: float = Field(default=8.0, gt=0, le=30)
+    air_quality_refresh_seconds: int = Field(default=900, ge=300, le=86_400)
     hygiene_score_clean_min: int | None = None
     hygiene_score_moderate_min: int | None = None
     hygiene_score_bands_version: str | None = Field(default=None, max_length=48)
