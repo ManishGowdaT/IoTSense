@@ -125,6 +125,14 @@ details.api-context-panel[open] > summary { margin-bottom: 14px; }
 .api-device-details { margin: 0 0 25px; padding: 15px 18px; }
 .api-device-details>summary { color: #4b5d70; cursor: pointer; font-size: 12px; font-weight: 600; }
 .api-device-details-content { display: grid; gap: 12px; padding-top: 15px; }
+.api-detail-subheading { margin: 4px 0 -4px; color: #526376; font-size: 12px; font-weight: 600; }
+.api-electrical-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.api-electrical-card { display: grid; gap: 10px; min-width: 0; padding: 14px; }
+.api-electrical-card>strong { color: #314457; font-size: 12px; }
+.api-electrical-card>div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border-top: 1px solid #edf0f3; padding-top: 8px; }
+.api-electrical-card>div span,.api-electrical-card>small { color: #7a8795; font-size: 10px; line-height: 1.45; }
+.api-electrical-card>div b { color: #34475a; font-size: 11px; font-weight: 550; text-align: right; }
+.api-electrical-card>small { margin-top: 2px; }
 .api-device-details-content>div:first-child p { margin: 6px 0 0; color: #738192; font-size: 11px; line-height: 1.5; }
 .api-device-details-content .api-reading-grid { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 .api-dashboard-secondary { margin-top: 35px; }
@@ -146,6 +154,7 @@ details.api-context-panel[open] > summary { margin-bottom: 14px; }
   .api-score-main { align-items: flex-start; flex-direction: column; gap: 7px; }
   .api-score-main>strong { font-size: 52px; }
   .api-sensor-score-grid,.api-primary-environment { grid-template-columns: 1fr; }
+  .api-electrical-grid { grid-template-columns: 1fr; }
   .api-sensor-score { padding: 17px; }
   .api-environment-heading { align-items: flex-start; gap: 10px; }
   .api-primary-environment .api-environment-reading { min-height: 125px; }

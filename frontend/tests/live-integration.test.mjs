@@ -59,3 +59,13 @@ test('dashboard prioritizes the selected washroom score and keeps outdoor contex
   assert.match(workspace, /targetRoom\.hygiene_score\?\.value != null && targetRoom\.hygiene_score\.explanation/);
   assert.doesNotMatch(workspace, /Outdoor API[^\n]{0,80}BME680/);
 });
+
+test('sensor details show optional calibrated millivolts separately from original raw ADC', async () => {
+  const workspace = await read('../src/features/live/PersistedWorkspace.tsx');
+  assert.match(workspace, /metadataNumber\(raw, 'adc_mv'\)/);
+  assert.match(workspace, /metadataNumber\(raw, 'average_raw'\)/);
+  assert.match(workspace, /metadataNumber\(raw, 'average_mv'\)/);
+  assert.match(workspace, /Raw sample remains/);
+  assert.match(workspace, /Outdoor air-quality context/);
+  assert.match(workspace, /do not represent indoor washroom air or BME680 gas resistance/);
+});
