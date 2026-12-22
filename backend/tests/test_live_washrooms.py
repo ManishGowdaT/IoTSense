@@ -13,6 +13,7 @@ from app.db.base import Base
 from app.models import (
     Device,
     Facility,
+    FacilityEnvironmentObservation,
     HygieneScore,
     Incident,
     Organization,
@@ -94,6 +95,36 @@ class LiveWashroomReadTests(unittest.TestCase):
         self.assertAlmostEqual(channel["weight"], 0.4)
         self.assertAlmostEqual(channel["normalized_risk"], 50)
         self.assertEqual(channel["sample_count"], 1)
+
+    def test_snapshot_separates_modeled_outdoor_context_from_local_sensor_causes(self):
+        now = datetime.now(UTC)
+        outside = FacilityEnvironmentObservation(
+            id=uuid4(),
+            facility_id=self.facility_id,
+            provider="open_meteo_air_quality",
+            scope="modeled_outdoor_facility_context",
+            metric="us_aqi",
+            value=Decimal("140"),
+            unit="AQI",
+            quality="valid",
+            observed_at=now,
+            retrieved_at=now,
+            provider_interval_seconds=3600,
+            requested_latitude=Decimal("12.97"),
+            requested_longitude=Decimal("77.59"),
+            provider_grid_latitude=Decimal("12.97"),
+            provider_grid_longitude=Decimal("77.59"),
+        )
+        self.db.add(outside)
+        self.db.commit()
+
+        room = live_washrooms(self.db, self.auth(self.org_id))["items"][0]
+        causes = room["cause_indicators"]
+        self.assertEqual(causes["local_indicators"], [])
+        self.assertEqual(causes["external_context"][0]["evidence_ids"], [str(outside.id)])
+        self.assertEqual(causes["external_context"][0]["scope"], "modeled_outdoor_facility_context")
+        self.assertIn("not evidence of indoor", causes["external_context"][0]["interpretation"])
+        self.assertTrue(any(item["key"].startswith("mq3_") for item in causes["data_quality"]))
 
     def test_super_admin_can_view_multiple_organizations(self):
         result = live_washrooms(self.db, self.auth(None, "super_admin"))

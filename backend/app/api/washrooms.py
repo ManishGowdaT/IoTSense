@@ -15,12 +15,18 @@ from app.db.session import get_db
 from app.models import (
     Device,
     Facility,
+    FacilityEnvironmentObservation,
     HygieneScore,
     ScoreInput,
     Sensor,
     SensorReading,
     TelemetryEvent,
     Washroom,
+)
+from app.services.cause_identification import (
+    CauseObservation,
+    ContextObservation,
+    identify_causes,
 )
 
 router = APIRouter(prefix="/api/v1/washrooms", tags=["Washrooms"])
@@ -85,6 +91,7 @@ def live_washrooms(db: Session, auth: AuthContext, facility_id: UUID | None = No
                 latest_event, latest_device = event, device
 
         latest = None
+        cause_inputs: list[CauseObservation] = []
         if latest_event is not None:
             readings = db.scalars(
                 select(SensorReading)
@@ -111,6 +118,76 @@ def live_washrooms(db: Session, auth: AuthContext, facility_id: UUID | None = No
                     for item in readings
                 ],
             }
+
+            cause_rows = db.execute(
+                select(SensorReading, Sensor)
+                .outerjoin(Sensor, Sensor.id == SensorReading.sensor_id)
+                .where(SensorReading.telemetry_event_id == latest_event.id)
+                .order_by(SensorReading.sensor_key, SensorReading.metric)
+            ).all()
+            cause_inputs = [
+                CauseObservation(
+                    id=reading.id,
+                    sensor_key=reading.sensor_key,
+                    metric=reading.metric,
+                    value=_number(reading.raw_value),
+                    unit=reading.unit,
+                    quality=reading.quality,
+                    observed_at=(
+                        reading.observed_at.replace(tzinfo=UTC)
+                        if reading.observed_at.tzinfo is None
+                        else reading.observed_at
+                    ),
+                    calibration_metadata=(
+                        sensor.calibration_metadata
+                        if sensor is not None and isinstance(sensor.calibration_metadata, dict)
+                        else {}
+                    ),
+                )
+                for reading, sensor in cause_rows
+            ]
+        latest_context_times = (
+            select(
+                FacilityEnvironmentObservation.provider,
+                FacilityEnvironmentObservation.metric,
+                func.max(FacilityEnvironmentObservation.observed_at).label("observed_at"),
+            )
+            .where(FacilityEnvironmentObservation.facility_id == facility.id)
+            .group_by(
+                FacilityEnvironmentObservation.provider,
+                FacilityEnvironmentObservation.metric,
+            )
+            .subquery()
+        )
+        context_query = select(FacilityEnvironmentObservation).join(
+            latest_context_times,
+            (FacilityEnvironmentObservation.provider == latest_context_times.c.provider)
+            & (FacilityEnvironmentObservation.metric == latest_context_times.c.metric)
+            & (FacilityEnvironmentObservation.observed_at == latest_context_times.c.observed_at),
+        ).where(FacilityEnvironmentObservation.facility_id == facility.id)
+        latest_context_rows = db.scalars(context_query).all()
+        cause_context = [
+            ContextObservation(
+                id=row.id,
+                provider=row.provider,
+                scope=row.scope,
+                metric=row.metric,
+                value=_number(row.value),
+                unit=row.unit,
+                quality=row.quality,
+                observed_at=(
+                    row.observed_at.replace(tzinfo=UTC)
+                    if row.observed_at.tzinfo is None
+                    else row.observed_at
+                ),
+                provider_interval_seconds=row.provider_interval_seconds,
+            )
+            for row in latest_context_rows
+        ]
+        cause_indicators = identify_causes(
+            physical_observations=cause_inputs,
+            external_context=cause_context,
+        )
 
         score = db.scalar(
             select(HygieneScore)
@@ -173,6 +250,7 @@ def live_washrooms(db: Session, auth: AuthContext, facility_id: UUID | None = No
             "facility": {"id": str(facility.id), "name": facility.name},
             "devices": device_items,
             "latest": latest,
+            "cause_indicators": cause_indicators,
             "hygiene_score": None if score is None else {
                 "value": score.value,
                 "classification": score.classification,
