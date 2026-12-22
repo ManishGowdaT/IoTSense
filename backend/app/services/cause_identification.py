@@ -62,8 +62,8 @@ def _approved_baseline(metadata: dict[str, object]) -> float | None:
         return None
     try:
         parsed_approval = datetime.fromisoformat(approved_at.replace("Z", "+00:00"))
-        base = float(baseline) if not isinstance(baseline, bool) else math.nan
-        limit = float(attention) if not isinstance(attention, bool) else math.nan
+        base = float(baseline) if isinstance(baseline, (int, float)) and not isinstance(baseline, bool) else math.nan
+        limit = float(attention) if isinstance(attention, (int, float)) and not isinstance(attention, bool) else math.nan
     except (TypeError, ValueError):
         return None
     if parsed_approval.tzinfo is None or not math.isfinite(base) or not math.isfinite(limit):
@@ -104,12 +104,21 @@ def identify_causes(
             and math.isfinite(item.value)
         )
         if not fresh or item.quality != "valid" or not usable_number:
+            quality = "stale" if not fresh else (item.quality if item.quality != "valid" else "invalid")
+            interpretation = {
+                "stale": "Check ESP32 connectivity and wait for a fresh reading.",
+                "uncalibrated": "The relative response is available; collect and review site calibration.",
+                "missing": "Check sensor connectivity and firmware diagnostics.",
+                "invalid": "Inspect the raw signal and measurement validity.",
+                "warming_up": "Wait for sensor stabilization before interpreting the signal.",
+            }.get(quality, "Inspect the sensor quality state.")
             quality_findings.append({
                 "kind": "data_quality",
-                "key": f"{item.sensor_key}_evidence_{'stale' if not fresh else item.quality}",
+                "key": f"{item.sensor_key}_evidence_{quality}",
                 "label": f"{item.sensor_key.upper()} evidence is not currently usable",
                 "source": "physical_esp32",
-                "quality": "stale" if not fresh else item.quality,
+                "quality": quality,
+                "interpretation": interpretation,
                 "evidence_ids": [str(item.id)],
                 "observed_at": item.observed_at,
             })
@@ -165,7 +174,12 @@ def identify_causes(
         fresh = _fresh(item.observed_at, evaluated_at, context_window)
         if item.scope != "modeled_outdoor_facility_context":
             continue
-        if item.quality not in {"valid", "stale"} or item.value is None:
+        if (
+            item.quality not in {"valid", "stale"}
+            or not isinstance(item.value, (int, float))
+            or isinstance(item.value, bool)
+            or not math.isfinite(item.value)
+        ):
             continue
         context.append({
             "kind": "external_context",
@@ -184,8 +198,27 @@ def identify_causes(
             ),
         })
 
+    # ADC and relative-index observations may report the same quality issue.
+    # Preserve all evidence IDs while presenting one finding per sensor and state.
+    merged_quality: dict[str, dict[str, object]] = {}
+    for finding in quality_findings:
+        key = str(finding["key"])
+        previous = merged_quality.get(key)
+        if previous is None:
+            merged_quality[key] = finding
+        else:
+            previous["evidence_ids"] = list(dict.fromkeys([
+                *previous["evidence_ids"], *finding["evidence_ids"],
+            ]))
+            previous_time = previous["observed_at"]
+            finding_time = finding["observed_at"]
+            if (
+                isinstance(previous_time, datetime) and previous_time.utcoffset() is not None
+                and isinstance(finding_time, datetime) and finding_time.utcoffset() is not None
+            ):
+                previous["observed_at"] = max(previous_time, finding_time)
     return {
         "local_indicators": local,
-        "data_quality": quality_findings,
+        "data_quality": list(merged_quality.values()),
         "external_context": context,
     }

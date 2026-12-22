@@ -112,3 +112,24 @@ def test_invalid_and_stale_physical_observations_are_quality_findings_only():
     )
     assert result["local_indicators"] == []
     assert {item["quality"] for item in result["data_quality"]} == {"stale", "invalid"}
+
+
+def test_duplicate_quality_findings_preserve_both_evidence_ids():
+    raw = physical("mq135", "analog_raw", 2200, quality="uncalibrated")
+    index = physical("mq135", "relative_index", 54, quality="uncalibrated")
+    result = identify_causes(physical_observations=[raw, index], external_context=[], now=NOW)
+    assert len(result["data_quality"]) == 1
+    finding = result["data_quality"][0]
+    assert finding["evidence_ids"] == [str(raw.id), str(index.id)]
+    assert "site calibration" in finding["interpretation"]
+
+
+def test_nonfinite_context_and_physical_values_are_not_valid_evidence():
+    result = identify_causes(
+        physical_observations=[physical("mq135", "relative_index", float("nan"))],
+        external_context=[context(value=float("inf"))],
+        now=NOW,
+    )
+    assert result["external_context"] == []
+    assert result["local_indicators"] == []
+    assert result["data_quality"][0]["quality"] == "invalid"

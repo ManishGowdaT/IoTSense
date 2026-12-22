@@ -493,6 +493,7 @@ export function PersistedWorkspace() {
 
        </section>
        <section className="api-card api-context-panel"><div className="api-section-heading"><div><h2>Cause indicators and evidence quality</h2><p>Local sensor indications require valid calibrated evidence. They do not identify a specific gas or prove cleaning.</p></div></div>
+         {!targetRoom.cause_indicators?.local_indicators.length && <p className="api-subtle">Cause undetermined. Review the physical sensor evidence below.</p>}
          {[...(targetRoom.cause_indicators?.local_indicators ?? []), ...(targetRoom.cause_indicators?.data_quality ?? [])].map((item) => <div className="api-context-row" key={`${item.kind}-${item.key}`}><div><b>{item.label}</b><small>{item.kind.replaceAll('_', ' ')} · {item.source.replaceAll('_', ' ')} · {item.quality}{item.observed_at ? ` · ${new Date(item.observed_at).toLocaleString()}` : ''}</small></div>{item.interpretation && <small>{item.interpretation}</small>}</div>)}
          {!targetRoom.cause_indicators?.local_indicators.length && !targetRoom.cause_indicators?.data_quality.length && <p className="api-subtle">No current physical cause indicator is available.</p>}
        </section>
