@@ -11,6 +11,8 @@
     "test": "node --test tests/*.test.mjs ../firmware/esp32/tests/*.test.mjs"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "chart.js": "^4.6.3",
     "lucide-react": "^0.468.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -24,4 +26,3 @@
     "vite": "^6.3.5"
   }
 }
-

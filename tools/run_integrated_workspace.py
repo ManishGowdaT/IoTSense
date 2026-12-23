@@ -20,9 +20,9 @@ def check_services(processes):
             raise RuntimeError(f"{name} exited with code {process.returncode}. See output/phase3-service logs.")
 
 
-def occupied_ports():
+def occupied_ports(api_port=58000, web_port=4174):
     busy = []
-    for port in (58000, 4174):
+    for port in (api_port, web_port):
         with socket.socket() as probe:
             probe.settimeout(1)
             if probe.connect_ex(("127.0.0.1", port)) == 0:
@@ -34,18 +34,22 @@ def main() -> None:
     if not STATE.exists():
         raise SystemExit("Run tools/phase2_integration.py first to provision the isolated workspace.")
     configuration = json.loads(STATE.read_text())
-    busy = occupied_ports()
+    complete = "--all" in sys.argv
+    api_port, web_port, db_port = (58001, 4175, 55433) if complete else (58000, 4174, 55432)
+    api = f"http://127.0.0.1:{api_port}"
+    dashboard = f"http://127.0.0.1:{web_port}/app/dashboard"
+    busy = occupied_ports(api_port, web_port)
     if busy:
         import httpx
         if len(busy) == 2:
             try:
                 with httpx.Client(timeout=3, trust_env=False) as client:
-                    ready = client.get("http://127.0.0.1:58000/api/v1/ready")
-                    frontend = client.get("http://127.0.0.1:4174/app/dashboard")
-                    key = client.get("http://127.0.0.1:58000/api/v1/telemetry/sequence",
+                    ready = client.get(f"{api}/api/v1/ready")
+                    frontend = client.get(dashboard)
+                    key = client.get(f"{api}/api/v1/telemetry/sequence",
                                      headers={"X-Device-Key": configuration.get("device_key", "")})
                     if ready.status_code == frontend.status_code == key.status_code == 200 and "IoTSense" in frontend.text:
-                        print("IoTSense is already running at http://127.0.0.1:4174/app/dashboard")
+                        print(f"IoTSense is already running at {dashboard}")
                         return
             except httpx.HTTPError:
                 pass
@@ -53,28 +57,38 @@ def main() -> None:
     environment = {
         **os.environ,
         "DATABASE_URL": "postgresql+psycopg://phase2_operator:"
-                        + configuration["database_password"] + "@127.0.0.1:55432/iotsense_phase2",
+                        + configuration["database_password"] + f"@127.0.0.1:{db_port}/iotsense_phase2",
         "APP_ENV": "test", "SECURE_COOKIES": "false", "CORS_ORIGINS": "[]",
-        "VITE_DATA_MODE": "live", "VITE_BACKEND_ORIGIN": "http://127.0.0.1:58000",
+        "VITE_DATA_MODE": "live", "VITE_BACKEND_ORIGIN": api,
     }
+    if complete:
+        import webbrowser
+        from serial.tools import list_ports
+        environment.setdefault("EXTERNAL_WEATHER_ENABLED", "true")
+        environment.setdefault("EXTERNAL_ENVIRONMENT_FACILITY_ID", "65a35cd1-557e-4241-b53c-d0c5b877b6a9")
     processes = []
     logs = []
     started_database = False
     try:
         try:
             postgres("pg_ctl", "-D", str(DATA), "status")
-        except subprocess.CalledProcessError:
+            # Reuse only the database belonging to this workspace.
+            actual = int((DATA / "postmaster.pid").read_text().splitlines()[3])
+            environment["DATABASE_URL"] = environment["DATABASE_URL"].replace(f":{db_port}/", f":{actual}/")
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 3:
+                raise
             postgres("pg_ctl", "-D", str(DATA), "-l", str(ROOT / "output/phase2-postgres.log"),
-                     "-o", "-h 127.0.0.1 -p 55432", "-w", "start")
+                     "-o", f"-h 127.0.0.1 -p {db_port}", "-w", "start")
             started_database = True
         print("Checking database migrations...", flush=True)
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                        cwd=ROOT / "backend", env=environment, check=True,
                        timeout=120, creationflags=HIDDEN)
         commands = [
-            ([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "58000"], ROOT / "backend"),
+            ([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(api_port)], ROOT / "backend"),
             ([str(ROOT / "frontend/node_modules/.bin/vite.cmd"), "--host", "127.0.0.1",
-              "--port", "4174", "--strictPort", "--configLoader", "runner"], ROOT / "frontend"),
+              "--port", str(web_port), "--strictPort", "--configLoader", "runner"], ROOT / "frontend"),
         ]
         for index, (command, directory) in enumerate(commands):
             log = (ROOT / f"output/phase3-service-{index}.log").open("a")
@@ -83,12 +97,12 @@ def main() -> None:
                 command, cwd=directory, env=environment,
                 stdout=log, stderr=log, creationflags=HIDDEN)))
         import httpx
-        with httpx.Client(base_url="http://127.0.0.1:58000", timeout=5) as client:
+        with httpx.Client(base_url=api, timeout=5, trust_env=False) as client:
             for _ in range(40):
                 check_services(processes)
                 try:
                     if (client.get("/api/v1/ready").status_code == 200
-                            and client.get("http://127.0.0.1:4174/app/dashboard").status_code == 200):
+                            and client.get(dashboard).status_code == 200):
                         break
                 except httpx.TransportError:
                     pass
@@ -115,10 +129,26 @@ def main() -> None:
             else:
                 key_check.raise_for_status()
         check_services(processes)
-        print("Integrated workspace http://127.0.0.1:4174/app/dashboard", flush=True)
+        print(f"Integrated workspace {dashboard}", flush=True)
         print("Login credentials are in secrets/phase2-integration.json. Press Ctrl+C to stop.", flush=True)
+        gateway = None
+        if complete:
+            webbrowser.open(dashboard)
+            print("Waiting for the ESP32 USB bridge. You can plug it in at any time.", flush=True)
         while True:
             check_services(processes)
+            if complete and gateway is None:
+                ports = [p.device for p in list_ports.comports() if p.vid == 0x10C4 and p.pid == 0xEA60]
+                port = environment.get("IOTSENSE_SERIAL_PORT") or ("COM13" if "COM13" in ports else ports[0] if len(ports) == 1 else None)
+                if port:
+                    print(f"Starting ESP32 gateway on {port}", flush=True)
+                    gateway = subprocess.Popen([sys.executable, "-m", "gateway.run"], cwd=ROOT, env={
+                        **environment, "IOTSENSE_API_URL": api, "IOTSENSE_SERIAL_PORT": port,
+                        "IOTSENSE_FIRMWARE_VERSION": "unknown",
+                        "IOTSENSE_DEVICE_KEY": configuration["device_key"],
+                        "IOTSENSE_OUTBOX_PATH": str(ROOT / "secrets" / f"gateway-{configuration['device_id']}.sqlite3"),
+                    }, creationflags=HIDDEN)
+                    processes.append(("USB gateway", gateway))
             time.sleep(1)
     except KeyboardInterrupt:
         print("Stopping IoTSense workspace.", flush=True)
